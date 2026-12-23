@@ -814,7 +814,7 @@ static const tool_def_t TOOLS[] = {
 
     {"check_index_coverage",
      "Best-effort exact-path/scope coverage and freshness; needs paths/scopes. full diagnostics "
-     "adds raw detail. Clean is not proof of completeness.",
+     "adds raw detail and classified_sites for unresolved calls. Clean is not proof of completeness.",
      "{\"type\":\"object\",\"properties\":{"
      "\"project\":{\"type\":\"string\"},"
      "\"paths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"maxItems\":128},"
@@ -7550,6 +7550,88 @@ static bool coverage_add_ranges(yyjson_mut_doc *doc, yyjson_mut_val *row, const 
     return emitted > 0;
 }
 
+/* Display hints only. Prefer recorded evidence over C/C++ name heuristics.
+ * Never change stored detail, the capture budget or graph resolution. */
+static const char *coverage_call_category(yyjson_mut_val *site, const char *path) {
+    const char *candidate = yyjson_mut_get_str(yyjson_mut_obj_get(site, "candidate"));
+    if (candidate && *candidate) {
+        return "internal_candidate";
+    }
+    const char *leaf = yyjson_mut_get_str(yyjson_mut_obj_get(site, "leaf"));
+    const char *ext = path ? strrchr(path, '.') : NULL;
+    if (!leaf || !ext || (strcmp(ext, ".c") && strcmp(ext, ".h") && strcmp(ext, ".cc") &&
+                          strcmp(ext, ".cpp") && strcmp(ext, ".cxx") && strcmp(ext, ".hpp"))) {
+        return "unclassified";
+    }
+    static const char *const macros[] = {
+        "yyjson_arr_foreach", "yyjson_obj_foreach", "yyjson_mut_arr_foreach",
+        "yyjson_mut_obj_foreach", "S_ISREG", "S_ISDIR", "S_ISLNK", "ATOMIC_VAR_INIT", "va_start", "va_arg", "va_end",
+        "UINT64_C", "UINT32_C", "ZeroMemory", "isfinite", "cbm_log_info", "cbm_log_error",
+        "cbm_log_warn", "cbm_log_debug", "cbm_log_control", "cbm_usleep", "cbm_strdup",
+        "cbm_fileno", "cbm_sock_close", "cbm_da_free", "cbm_da_push", "SITE", "SLEN",
+        "TS_FIELD", "OP_SLEN", "ACC_LOAD", "ACC_STORE", "ENV", "TYPE_SCOPE_WORK", "MB",
+        "CBM_PROF_START", "CBM_PROF_END_N", "K8S_SLEN", "RESOLVED", "PRIVATE_RESOLVE_ADVAPI",
+        "OBJECTSCRIPT_EXPORT_APPEND_ARRAY", "PXC_PKG_WORK", "JR_NAMED", "IP_COUNT",
+        "YAML_LITERAL_LEN", "GD_COLUMNS", "safe_free", "REF", "SVN_COPY_FIELD", "ST_STAT",
+        "TP_COUNT", "CBM_MEMEV_BACKING", "TIR_REASON", NULL};
+    for (int i = 0; macros[i]; i++) {
+        if (strcmp(leaf, macros[i]) == 0) {
+            return "known_macro_candidate";
+        }
+    }
+    static const char *const external_prefixes[] = {
+        "yyjson_", "sqlite3_", "atomic_", "ts_node_", "ts_tree_", "ts_parser_",
+        "ts_language_", "ts_query_", "pthread_", "posix_spawn_", NULL};
+    for (int i = 0; external_prefixes[i]; i++) {
+        if (strncmp(leaf, external_prefixes[i], strlen(external_prefixes[i])) == 0) {
+            return "external_api_candidate";
+        }
+    }
+    static const char *const external[] = {
+        "posix_spawn", "posix_spawnp", "close", "memchr", "strdup", "fstat", "CloseHandle", "geteuid", "strcspn",
+        "GetLastError", "fflush", "openat", "getpid", "fstatat", "CreateFileW", "strtoul",
+        "fcntl", "fchmod", "GetFileInformationByHandle", "wcslen", "_exit", "fsync",
+        "strtoll", "strpbrk", "_Exit", "dlsym", "GetFileType", "strtok_r", "MultiByteToWideChar",
+        "sqrtf", "GetCurrentProcess", "unlinkat", "GetFileAttributesW", "vsnprintf", "unlink",
+        "LocalFree", "strcasecmp", "fdopen", "IsValidSid", "flock", "fgetc", "sysconf",
+        "strspn", "ReadFile", "closedir", "waitpid", "rename", "GetTokenInformation", "wmemcpy",
+        "strtoull", "GetFullPathNameW", "MoveFileExW", "GetCurrentProcessId", "setsockopt",
+        "strnlen", "SetLastError", "link", "strftime", "kill", "fork", "sigemptyset", "recv",
+        "clock_gettime", "isxdigit", "realpath", "renameat", "dup2", "GetFinalPathNameByHandleW",
+        "send", "EqualSid", "ftruncate", "fchown", "printf", "fprintf", "snprintf", "malloc",
+        "calloc", "realloc", "free", "memcpy", "memset", "strlen", "strcmp", "fopen", "fclose",
+        "open", "read", "write", "getenv", NULL};
+    for (int i = 0; external[i]; i++) {
+        if (strcmp(leaf, external[i]) == 0) {
+            return "external_api_candidate";
+        }
+    }
+    return strncmp(leaf, "cbm_", 4) == 0 ? "internal_name_candidate" : "unclassified";
+}
+
+static void coverage_add_classified_sites(yyjson_mut_doc *doc, yyjson_mut_val *item,
+                                          const cbm_coverage_row_t *row) {
+    yyjson_doc *detail = yyjson_read(row->detail, strlen(row->detail), 0);
+    if (!detail) {
+        return;
+    }
+    yyjson_val *root = yyjson_doc_get_root(detail);
+    if (yyjson_is_arr(root)) {
+        yyjson_mut_val *sites = yyjson_val_mut_copy(doc, root);
+        size_t i, max;
+        yyjson_mut_val *site;
+        yyjson_mut_arr_foreach(sites, i, max, site) {
+            if (yyjson_mut_is_str(yyjson_mut_obj_get(site, "leaf")) &&
+                !yyjson_mut_get_bool(yyjson_mut_obj_get(site, "truncated"))) {
+                yyjson_mut_obj_add_str(doc, site, "category",
+                                       coverage_call_category(site, row->rel_path));
+            }
+        }
+        yyjson_mut_obj_add_val(doc, item, "classified_sites", sites);
+    }
+    yyjson_doc_free(detail);
+}
+
 static void coverage_add_row_json(yyjson_mut_doc *doc, yyjson_mut_val *array,
                                   const cbm_coverage_row_t *row, const char *requested_path,
                                   bool diagnostics_full) {
@@ -7572,6 +7654,9 @@ static void coverage_add_row_json(yyjson_mut_doc *doc, yyjson_mut_val *array,
      * a file was skipped or excluded. */
     if (diagnostics_full || !ranges_added) {
         yyjson_mut_obj_add_strcpy(doc, item, "detail", row->detail ? row->detail : "");
+    }
+    if (diagnostics_full && row->detail && row->kind && strcmp(row->kind, "unresolved_calls") == 0) {
+        coverage_add_classified_sites(doc, item, row);
     }
     yyjson_mut_arr_add_val(array, item);
 }
