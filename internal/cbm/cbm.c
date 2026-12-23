@@ -3434,6 +3434,22 @@ static int c_next_identifier(const char *src, int len, int *offset) {
     return -1;
 }
 
+/* A .h is C++ by default. Only retry real C11 tokens, not mentions in
+ * comments, strings or directives. Even a clean C++ tree can mistake
+ * _Static_assert for a call or _Thread_local for a type name. */
+static bool c_header_retry(const char *src, int len, bool cpp_error) {
+    int i = 0, start;
+    while ((start = c_next_identifier(src, len, &i)) >= 0) {
+        int n = i - start;
+        if ((n == 14 && !memcmp(src + start, "_Static_assert", 14)) ||
+            (n == 13 && !memcmp(src + start, "_Thread_local", 13)) ||
+            (cpp_error && n == 7 && !memcmp(src + start, "_Atomic", 7))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Only mask explicitly empty TLS and calling convention macros in the parser's copy.
  * Standard C11 keywords are parsed directly, including _Atomic(pointer-type). */
 static const char *cbm_c_mask_modifiers(CBMArena *a, const char *src, int len,
@@ -4287,6 +4303,30 @@ static CBMFileResult *extract_file_ex_body(
                       cbm_sql_values_kept_ranges(source, (uint32_t)source_len, &sql_kept) &&
                       ts_parser_set_included_ranges(parser, sql_kept.items, sql_kept.count);
     TSTree *tree = cbm_parse_source(parser, source, (uint32_t)source_len, opts);
+    if (tree && language == CBM_LANG_CPP && rel_path) {
+        const char *ext = strrchr(rel_path, '.');
+        if (ext && strcmp(ext, ".h") == 0 &&
+            c_header_retry(source, source_len, ts_node_has_error(ts_tree_root_node(tree)))) {
+            const char *c_source = cbm_c_mask_modifiers(a, source, source_len, extra_defines);
+            const TSLanguage *c_lang = cbm_ts_language(CBM_LANG_C);
+            TSParser *c_parser = get_thread_parser(c_lang, CBM_LANG_C);
+            TSTree *retry = cbm_parse_source(c_parser, c_source, (uint32_t)source_len, opts);
+            if (retry && !ts_node_has_error(ts_tree_root_node(retry))) {
+                ts_tree_delete(tree);
+                tree = retry;
+                source = c_source;
+                language = CBM_LANG_C;
+                ts_lang = c_lang;
+                spec = cbm_lang_spec(language);
+                result->c_header = true;
+                result->cpp_test_macro_names =
+                    cbm_cpp_test_macro_names_on(language, test_declarations);
+            } else {
+                ts_tree_delete(retry);
+                parser = get_thread_parser(ts_lang, language);
+            }
+        }
+    }
     tree = swift_retry_conditional_parse(a, parser, tree, language, source, source_len, opts);
     tree = groovy_retry_doc_parse(a, parser, tree, language, source, source_len, opts);
     if (sql_ranged) {

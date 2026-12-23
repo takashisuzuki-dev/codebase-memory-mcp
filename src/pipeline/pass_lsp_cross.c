@@ -3562,7 +3562,7 @@ static bool pxc_py_run_defs(const pxc_file_t *f, pxc_walk_t *w) {
 /* ── C, C++, CUDA ── */
 
 static bool pxc_c_run_registry(const pxc_file_t *f, pxc_walk_t *w) {
-    bool cpp_mode = (f->lang != CBM_LANG_C);
+    bool cpp_mode = f->lang != CBM_LANG_C && !f->result->c_header;
     if (f->result->has_test_definition_owners) {
         if (!cbm_run_c_lsp_cross_with_registry_with_test_owners(
                 w->scratch, f->source, f->source_len, f->module_qn, cpp_mode, w->reg, f->imp_keys,
@@ -3582,7 +3582,7 @@ static bool pxc_c_run_registry(const pxc_file_t *f, pxc_walk_t *w) {
 }
 
 static bool pxc_c_run_defs(const pxc_file_t *f, pxc_walk_t *w) {
-    bool cpp_mode = (f->lang != CBM_LANG_C);
+    bool cpp_mode = f->lang != CBM_LANG_C && !f->result->c_header;
     /* C/C++ cross LSP takes include_paths/include_ns_qns instead of
      * imports — the existing pipeline doesn't carry C-style include
      * resolution as a separate map, so pass NULL/0 and let the LSP

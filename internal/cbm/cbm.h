@@ -1457,6 +1457,7 @@ typedef struct CBMFileResult {
      * (cbm_cpp_test_macro_names_on): the C/C++ engine, per file and across
      * files, names the callers in those bodies the same way. */
     bool cpp_test_macro_names;
+    bool c_header; // .h parsed as C, including cross-file reparses without a cached tree
 
     /* Doc-comment references of this file's definitions (doclink.h), and the
      * file's doc-link scope: a language-tagged text blob with what OTHER
