@@ -1,0 +1,165 @@
+name: Local Windows and Ubuntu release
+"on":
+  push:
+    tags:
+      - "local-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: local-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event.created && !github.event.deleted
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-amd64
+          - os: windows-latest
+            target: windows-amd64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check source commit and tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$GITHUB_REF_NAME" =~ ^local-v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)?$ ]]
+
+      - name: Install Ubuntu build and smoke dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential zlib1g-dev python3 curl zip unzip jq
+
+      - name: Setup MSYS2 CLANG64
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
+        with:
+          msystem: CLANG64
+          path-type: inherit
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-zlib
+            mingw-w64-clang-x86_64-python
+            curl
+            make python unzip zip coreutils
+
+      - name: Pin Windows toolchain
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash scripts/ci/msys2-pin-clang64-toolchain.sh
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+
+      - name: Build and smoke-test Ubuntu 24.04
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          SMOKE_REQUIRE_UI: "1"
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#local-}"
+          bash scripts/build.sh --with-ui --version "$version" CC=gcc CXX=g++
+          bin=build/c/codebase-memory-mcp
+          test -s "$bin"
+          sha=$(sha256sum "$bin" | cut -d' ' -f1)
+          "$bin" --version
+          bash scripts/smoke-local.sh "$bin" ui
+          mkdir -p local-release-stage local-release-out
+          cp "$bin" LICENSE local-release-stage/
+          bash scripts/gen-third-party-notices.sh local-release-stage/THIRD_PARTY_NOTICES.md
+          printf 'commit=%s\nversion=%s\nplatform=Ubuntu 24.04 x64\nbinary_sha256=%s\n' "$(git rev-parse HEAD)" "$version" "$sha" > local-release-stage/BUILD-INFO.txt
+          tar -czf local-release-out/codebase-memory-mcp-linux-amd64.tar.gz -C local-release-stage codebase-memory-mcp LICENSE THIRD_PARTY_NOTICES.md BUILD-INFO.txt
+          test "$(tar -xOzf local-release-out/codebase-memory-mcp-linux-amd64.tar.gz codebase-memory-mcp | sha256sum | cut -d' ' -f1)" = "$sha"
+          (cd local-release-out; sha256sum codebase-memory-mcp-linux-amd64.tar.gz > codebase-memory-mcp-linux-amd64.tar.gz.sha256)
+
+      - name: Build and smoke-test Windows x64
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        env:
+          SMOKE_ARCH: amd64
+          SMOKE_REQUIRE_UI: "1"
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#local-}"
+          bash scripts/build.sh --with-ui --version "$version" CC=clang CXX=clang++
+          bin=build/c/codebase-memory-mcp.exe
+          test -s "$bin"
+          sha=$(sha256sum "$bin" | cut -d' ' -f1)
+          bash test-infrastructure/vm/vm-smoke.sh
+          mkdir -p local-release-stage local-release-out
+          cp "$bin" LICENSE local-release-stage/
+          bash scripts/gen-third-party-notices.sh local-release-stage/THIRD_PARTY_NOTICES.md
+          printf 'commit=%s\nversion=%s\nplatform=Windows x64\nbinary_sha256=%s\n' "$(git rev-parse HEAD)" "$version" "$sha" > local-release-stage/BUILD-INFO.txt
+          (cd local-release-stage; zip -q ../local-release-out/codebase-memory-mcp-windows-amd64.zip codebase-memory-mcp.exe LICENSE THIRD_PARTY_NOTICES.md BUILD-INFO.txt)
+          test "$(unzip -p local-release-out/codebase-memory-mcp-windows-amd64.zip codebase-memory-mcp.exe | sha256sum | cut -d' ' -f1)" = "$sha"
+          (cd local-release-out; sha256sum codebase-memory-mcp-windows-amd64.zip > codebase-memory-mcp-windows-amd64.zip.sha256)
+
+      - name: Upload tested release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: local-${{ matrix.target }}
+          path: local-release-out/
+          if-no-files-found: error
+
+  draft-release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: local-linux-amd64
+          path: linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: local-windows-amd64
+          path: windows
+      - name: Verify both SHA-256 files
+        run: |
+          set -euo pipefail
+          verify_archive() (
+            cd "$1"
+            test -s "$2"
+            sha256sum "$2" | cmp - "$2.sha256"
+          )
+          verify_archive linux codebase-memory-mcp-linux-amd64.tar.gz
+          verify_archive windows codebase-memory-mcp-windows-amd64.zip
+      - name: Create a draft prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          # Include drafts and fail closed if listing releases fails.
+          tags=$(gh api --paginate "$repo/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$GITHUB_REF_NAME" <<< "$tags"; then
+            echo "A release or draft already exists for $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          # A lightweight tag must still point directly to the tested commit.
+          current=$(gh api "$repo/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.sha')
+          test "$current" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Source commit: $GITHUB_SHA. Windows x64 and Ubuntu 24.04 x64 build and smoke tests passed. Review before publishing." \
+            linux/codebase-memory-mcp-linux-amd64.tar.gz \
+            linux/codebase-memory-mcp-linux-amd64.tar.gz.sha256 \
+            windows/codebase-memory-mcp-windows-amd64.zip \
+            windows/codebase-memory-mcp-windows-amd64.zip.sha256
