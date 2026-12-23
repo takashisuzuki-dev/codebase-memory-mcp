@@ -3411,6 +3411,62 @@ const char *cbm_c_mask_crlf_splices(CBMArena *a, const char *source, int source_
     return out ? out : source;
 }
 
+/* Walk code identifiers only, skipping directives, comments and literals. */
+static int c_next_identifier(const char *src, int len, int *offset) {
+    uint32_t line = 1;
+    for (int i = *offset; i < len;) {
+        if (src[i] == '#' || (src[i] == '/' && i + 1 < len && src[i + 1] == '/')) {
+            i = cbm_skip_directive(src, len, i, &line);
+            continue;
+        }
+        int next = cbm_skip_comment_or_literal(src, len, i, &line);
+        if (next != i || !cbm_identifier_char(src[i])) {
+            i = next != i ? next : i + 1;
+            continue;
+        }
+        int start = i++;
+        while (i < len && cbm_identifier_char(src[i])) {
+            i++;
+        }
+        *offset = i;
+        return start;
+    }
+    return -1;
+}
+
+/* Only mask explicitly empty TLS and calling convention macros in the parser's copy.
+ * Standard C11 keywords are parsed directly, including _Atomic(pointer-type). */
+static const char *cbm_c_mask_modifiers(CBMArena *a, const char *src, int len,
+                                        const char **defines) {
+    bool tls = false, winapi = false, ntapi = false;
+    for (; defines && *defines; ++defines) {
+        tls |= strcmp(*defines, "CBM_TLS=") == 0;
+        winapi |= strcmp(*defines, "WINAPI=") == 0;
+        ntapi |= strcmp(*defines, "NTAPI=") == 0;
+    }
+    if (!tls && !winapi && !ntapi) {
+        return src;
+    }
+    char *out = NULL;
+    int i = 0, start;
+    while ((start = c_next_identifier(src, len, &i)) >= 0) {
+        int n = i - start;
+        if (!((tls && n == 7 && !memcmp(src + start, "CBM_TLS", 7)) ||
+              (winapi && n == 6 && !memcmp(src + start, "WINAPI", 6)) ||
+              (ntapi && n == 5 && !memcmp(src + start, "NTAPI", 5)))) {
+            continue;
+        }
+        if (!out) {
+            out = cbm_arena_strndup(a, src, (size_t)len);
+            if (!out) {
+                return src;
+            }
+        }
+        memset(out + start, ' ', (size_t)n);
+    }
+    return out ? out : src;
+}
+
 /* The bytes the grammar parses. PHP that leaves PHP mode (`?> markup <?php`)
  * is parsed with its markup blanked (#2000), and a C-family line splice before
  * a CRLF is rewritten (#1546); both rewrites keep the length and every line
@@ -4162,8 +4218,12 @@ static CBMFileResult *extract_file_ex_body(
     }
 
     source = extract_parse_bytes(a, language, source, source_len);
+    const char *pp_source = source;
     if (!extra_defines && (language == CBM_LANG_C || language == CBM_LANG_CPP)) {
         extra_defines = cbm_env_extra_defines();
+    }
+    if (language == CBM_LANG_C) {
+        source = cbm_c_mask_modifiers(a, source, source_len, extra_defines);
     }
 
     // Skip pathologically nested Perl before tree-sitter's recursive GLR stack
@@ -4468,7 +4528,7 @@ static CBMFileResult *extract_file_ex_body(
         CBMIncludeReader include_reader = {include_tree_read, include_tree_release, include_scope};
         bool include_lookup = include_scope && include_scope->root && include_scope->root[0];
         CBMPreprocessedSource *preprocessed = cbm_preprocess_with_map(
-            source, source_len, rel_path, extra_defines, include_paths, language != CBM_LANG_C,
+            pp_source, source_len, rel_path, extra_defines, include_paths, language != CBM_LANG_C,
             include_lookup ? &include_reader : NULL);
         record_included_files(a, result, preprocessed);
         if (preprocessed && preprocessed->source) {
