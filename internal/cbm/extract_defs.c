@@ -13711,8 +13711,9 @@ static const char *extract_c_declarator_name(CBMArena *a, TSNode decl, const cha
         }
         dk = ts_node_type(declarator);
     }
-    // Unwrap pointer_declarator
-    while (strcmp(dk, "pointer_declarator") == 0 || strcmp(dk, "reference_declarator") == 0) {
+    // Follow only the declarator field so an array bound cannot become the name.
+    while (strcmp(dk, "pointer_declarator") == 0 || strcmp(dk, "reference_declarator") == 0 ||
+           strcmp(dk, "array_declarator") == 0) {
         declarator = ts_node_child_by_field_name(declarator, TS_FIELD("declarator"));
         if (ts_node_is_null(declarator)) {
             return NULL;
