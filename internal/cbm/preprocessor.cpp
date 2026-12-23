@@ -514,6 +514,11 @@ static int skip_non_code(const char *source, int source_len, int i) {
     return i;
 }
 
+static bool is_foreach_name(const char *id, size_t len) {
+    return len > 8 && (memcmp(id + len - 8, "_foreach", 8) == 0 ||
+                       memcmp(id + len - 8, "_FOREACH", 8) == 0);
+}
+
 // Count-only scan used by the early gate (no storage).
 static bool has_macro_candidates(const char *source, int source_len, const char **extra_defines) {
     if (!source || source_len <= 0) {
@@ -549,7 +554,7 @@ static bool has_macro_candidates(const char *source, int source_len, const char 
             if (strncmp(source + start, *def, len) == 0 && ((*def)[len] == '=' || !(*def)[len]))
                 return true;
         }
-        if (is_export_macro_shape(source + start, len)) {
+        if (is_export_macro_shape(source + start, len) || is_foreach_name(source + start, len)) {
             return true;
         }
     }
@@ -700,6 +705,32 @@ static bool tokens_source_adjacent(const simplecpp::Token *prev, const simplecpp
     return prev->location.col + s.size() == tok->location.col;
 }
 
+// An unavailable header can leave a statement-like iterator unexpanded.
+// Model its arguments as a comma expression in a while condition, keeping
+// nested calls and line numbers. Ordinary calls end in ';' and stay intact.
+static bool is_foreach_loop(const simplecpp::Token *prev, const simplecpp::Token *tok) {
+    if (!prev || !prev->isOneOf(";{}:") || !tok->name ||
+        !is_foreach_name(tok->str().data(), tok->str().size()) ||
+        !tok->next || tok->next->op != '(')
+        return false;
+
+    int depth = 1;
+    bool comma = false;
+    for (const auto *arg = tok->next->next; arg; arg = arg->next) {
+        if (arg->op == '(')
+            ++depth;
+        else if (arg->op == ')' && --depth == 0)
+            return comma && arg->next &&
+                   (arg->next->op == '{' ||
+                    (arg->next->name && arg->location.sameline(arg->next->location)));
+        else if (depth == 1 && arg->op == ',')
+            comma = true;
+        else if (arg->isOneOf(";{}"))
+            break;
+    }
+    return false;
+}
+
 // The expanded buffer in the source's own spelling. Mirrors
 // simplecpp::TokenList::stringify() line for line — the same newlines and
 // #line directives, so build_line_map and every line-based remap are unchanged —
@@ -740,7 +771,10 @@ static std::string stringify_source_spacing(const simplecpp::TokenList &tokens,
         if (prev && prev->location.sameline(tok->location) && !tokens_source_adjacent(prev, tok)) {
             ret << ' ';
         }
-        ret << tok->str();
+        if (is_foreach_loop(prev, tok))
+            ret << "while";
+        else
+            ret << tok->str();
         loc.adjust(tok->str());
         prev = tok;
     }
