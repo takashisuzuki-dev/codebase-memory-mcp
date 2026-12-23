@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# From the repository root, with Node.js and tree-sitter 0.25.4 on PATH:
+# From the repository root, with Node.js and tree-sitter 0.27.3 on PATH:
 # Use unmodified tree-sitter-c master at d15369af3cb6031badc69eb02c809f5894bd6234.
 # tools/tree-sitter-c/regenerate.sh /path/to/tree-sitter-c
 # Then run scripts/security-vendored.sh --update and run scripts/test.sh --suites parse_coverage.
@@ -8,8 +8,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 upstream=${1:?expected the tree-sitter-c d15369a source directory}
 version=$(tree-sitter --version)
-if [[ "$version" != 'tree-sitter 0.25.4' && "$version" != 'tree-sitter 0.25.4 '* ]]; then
-    echo "Expected tree-sitter 0.25.4, found $version" >&2
+if [[ "$version" != 'tree-sitter 0.27.3' && "$version" != 'tree-sitter 0.27.3 '* ]]; then
+    echo "Expected tree-sitter 0.27.3, found $version" >&2
     exit 1
 fi
 mkdir -p "$root/build"
