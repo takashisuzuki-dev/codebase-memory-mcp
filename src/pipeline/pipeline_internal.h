@@ -2468,6 +2468,7 @@ void cbm_pipeline_set_lsp_surfaces(cbm_pipeline_t *p, cbm_lsp_surface_row_t *row
 typedef struct {
     const char *candidate_qn;
     bool calls_emitted;
+    bool configures_emitted;
 } CBMCallEvidence;
 void cbm_pipeline_record_unresolved_calls(cbm_pipeline_t *p, const char *rel_path,
                                           const CBMFileResult *result,

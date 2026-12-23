@@ -1313,7 +1313,7 @@ static int pipeline_unresolved_review_case(int padding, bool spill) {
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     char db[512], path[512];
     const char *names[] = {"cliente.js", "servicio.js", "ayudante.js",
-                           "directo.js", "missing.js",  "route.js"};
+                           "directo.js", "missing.js",  "route.js", "env.c", "read.c"};
     const char *sources[] = {
         "export function crearCliente() { function buscar(id) { return id; } return { buscar }; "
         "}\n",
@@ -1327,7 +1327,9 @@ static int pipeline_unresolved_review_case(int padding, bool spill) {
         "import { absent } from './ayudante.js';\n"
         "export function missing(id) { return absent(id); }\n",
         "export function setup({ app }) { app.get('/x', handler); }\n"
-        "function handler() { return 1; }\n"};
+        "function handler() { return 1; }\n",
+        "const char *cbm_safe_getenv(const char *key) { return key; }\n",
+        "const char *read_config(void) { cbm_safe_getenv(\"A\"); return cbm_safe_getenv(\"B\"); }\n"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         snprintf(path, sizeof(path), "%s/%s", tmp, names[i]);
         FILE *f = fopen(path, "w");
@@ -1393,6 +1395,22 @@ static int pipeline_unresolved_review_case(int padding, bool spill) {
     doc = yyjson_read(rows[0].detail, strlen(rows[0].detail), 0);
     ASSERT_NOT_NULL(doc);
     ASSERT_EQ(yyjson_arr_size(yyjson_doc_get_root(doc)), 1);
+    yyjson_doc_free(doc);
+    cbm_store_free_coverage(rows, count);
+    /* Both sites remain unresolved even when the graph deduplicates their CONFIGURES edge. */
+    rows = NULL;
+    count = 0;
+    ASSERT_EQ(cbm_store_coverage_get_path(st, project, "read.c", &rows, &count), CBM_STORE_OK);
+    ASSERT_EQ(count, 1);
+    ASSERT_STR_EQ(rows[0].kind, "unresolved_calls");
+    doc = yyjson_read(rows[0].detail, strlen(rows[0].detail), 0);
+    ASSERT_NOT_NULL(doc);
+    sites = yyjson_doc_get_root(doc);
+    ASSERT_EQ(yyjson_arr_size(sites), 2);
+    for (size_t i = 0; i < 2; i++) {
+        yyjson_val *site = yyjson_arr_get(sites, i);
+        ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(site, "edge_type")), "CONFIGURES");
+    }
     yyjson_doc_free(doc);
     cbm_store_free_coverage(rows, count);
     cbm_store_close(st);

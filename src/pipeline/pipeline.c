@@ -1293,6 +1293,9 @@ static bool unresolved_append_site(unresolved_capture_t *capture, const CBMResol
     if (ok && candidate) {
         ok = yyjson_mut_obj_add_strcpy(doc, site, "candidate", candidate);
     }
+    if (ok && evidence && evidence->configures_emitted) {
+        ok = yyjson_mut_obj_add_str(doc, site, "edge_type", "CONFIGURES");
+    }
     capture->json_bytes += site_bytes;
     return ok && yyjson_mut_arr_add_val(capture->sites, site);
 }

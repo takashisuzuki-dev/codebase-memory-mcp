@@ -2415,8 +2415,7 @@ void cbm_pipeline_close_call_props(char *props, int n, const CBMCall *call, bool
 static bool finalize_and_emit(cbm_gbuf_t *gbuf, int64_t src_id, int64_t tgt_id,
                               const char *edge_type, char *props, int n, const CBMCall *call) {
     cbm_pipeline_close_call_props(props, n, call, strcmp(edge_type, "CALLS") == 0);
-    return cbm_gbuf_insert_edge(gbuf, src_id, tgt_id, edge_type, props) > 0 &&
-           strcmp(edge_type, "CALLS") == 0;
+    return cbm_gbuf_insert_edge(gbuf, src_id, tgt_id, edge_type, props) > 0;
 }
 
 /* Build Route node QN and properties for HTTP/async service edges. */
@@ -2480,14 +2479,14 @@ static void emit_http_async_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t
 }
 
 /* Emit CONFIGURES edge. */
-static void emit_config_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
+static bool emit_config_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
                              const cbm_gbuf_node_t *target, const CBMCall *call,
                              const cbm_resolution_t *res, const char *arg) {
     /* emit_service_edge may be reached with target==NULL on the HTTP/ASYNC
      * external-client bypass (#523); a CONFIGURES edge needs a real target, so
      * never deref a NULL target here. */
     if (!target) {
-        return;
+        return false;
     }
     char esc_c[CBM_SZ_256];
     char esc_k[CBM_SZ_256];
@@ -2496,7 +2495,7 @@ static void emit_config_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
     char props[CBM_SZ_2K];
     int n = snprintf(props, sizeof(props), "{\"callee\":\"%s\",\"key\":\"%s\",\"confidence\":%.2f",
                      esc_c, esc_k, res->confidence);
-    finalize_and_emit(gbuf, source->id, target->id, "CONFIGURES", props, n, call);
+    return finalize_and_emit(gbuf, source->id, target->id, "CONFIGURES", props, n, call);
 }
 
 /* Emit normal CALLS edge. */
@@ -2899,7 +2898,7 @@ static bool emit_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
                               const cbm_registry_t *registry, const cbm_gbuf_t *main_gbuf,
                               const char **imp_keys, const char **imp_vals, int imp_count,
                               bool suppress_plain_calls, const char *route_mount,
-                              CBMLanguage lang) {
+                              CBMLanguage lang, CBMCallEvidence *evidence) {
     cbm_svc_kind_t svc = cbm_service_pattern_match_in_project(
         res->qualified_name, target ? target->name : NULL,
         target && res->qualified_name && strcmp(target->qualified_name, res->qualified_name) == 0
@@ -2953,7 +2952,7 @@ static bool emit_service_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
     } else if (svc == CBM_SVC_TRPC) {
         emit_trpc_edge(gbuf, source, call, res);
     } else if (svc == CBM_SVC_CONFIG) {
-        emit_config_edge(gbuf, source, target, call, res, arg);
+        evidence->configures_emitted |= emit_config_edge(gbuf, source, target, call, res, arg);
     } else if (!suppress_plain_calls) {
         calls_emitted = emit_normal_calls_edge(gbuf, source, target, call, res);
     }
@@ -4197,7 +4196,7 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
                 site_evidence->calls_emitted |= emit_service_edge(
                     ws->local_edge_buf, source_node, source_node, call, &svc_res, module_qn,
                     rc->project_name, result, rc->registry, rc->main_gbuf, imp_keys, imp_vals,
-                    imp_count, false, route_mount, lang);
+                    imp_count, false, route_mount, lang, site_evidence);
                 continue;
             }
         }
@@ -4220,7 +4219,7 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
                     site_evidence->calls_emitted |= emit_service_edge(
                         ws->local_edge_buf, source_node, target, call, &selected, module_qn,
                         rc->project_name, result, rc->registry, rc->main_gbuf, imp_keys, imp_vals,
-                        imp_count, false, route_mount, lang);
+                        imp_count, false, route_mount, lang, site_evidence);
                     ws->calls_resolved++;
                 }
                 continue;
@@ -4271,7 +4270,7 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
                     site_evidence->calls_emitted |= emit_service_edge(
                         ws->local_edge_buf, source_node, source_node, call, &fake_res, module_qn,
                         rc->project_name, result, rc->registry, rc->main_gbuf, imp_keys, imp_vals,
-                        imp_count, true, route_mount, lang);
+                        imp_count, true, route_mount, lang, site_evidence);
                 }
             } else if (cbm_service_pattern_is_global_fetch(call->callee_name)) {
                 /* Native `fetch()` (#856): only the global API once resolution
@@ -4385,7 +4384,7 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
                     site_evidence->calls_emitted |= emit_service_edge(
                         ws->local_edge_buf, source_node, NULL, call, &res, module_qn,
                         rc->project_name, result, rc->registry, rc->main_gbuf, imp_keys, imp_vals,
-                        imp_count, false, route_mount, lang);
+                        imp_count, false, route_mount, lang, site_evidence);
                     ws->calls_resolved++;
                 }
             }
@@ -4396,7 +4395,7 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
         site_evidence->calls_emitted |=
             emit_service_edge(ws->local_edge_buf, source_node, target_node, call, &res, module_qn,
                               rc->project_name, result, rc->registry, rc->main_gbuf, imp_keys,
-                              imp_vals, imp_count, drop_plain_call, route_mount, lang);
+                              imp_vals, imp_count, drop_plain_call, route_mount, lang, site_evidence);
         atomic_fetch_add_explicit(&rc->time_ns_rc_emit, extract_now_ns() - _rc_t0,
                                   memory_order_relaxed);
         ws->calls_resolved++;

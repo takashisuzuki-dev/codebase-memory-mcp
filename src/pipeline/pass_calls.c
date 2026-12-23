@@ -778,8 +778,7 @@ static bool calls_emit_edge(cbm_gbuf_t *gbuf, int64_t src, int64_t tgt, const ch
     if (call && strcmp(type, "CALLS") == 0) {
         calls_append_args(props, cap, call);
     }
-    return cbm_gbuf_insert_edge(gbuf, src, tgt, type, props) > 0 && call &&
-           strcmp(type, "CALLS") == 0;
+    return cbm_gbuf_insert_edge(gbuf, src, tgt, type, props) > 0;
 }
 
 static bool emit_http_async_edge(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
@@ -864,7 +863,8 @@ static bool emit_classified_edge(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
                                  const cbm_resolution_t *res, const char *module_qn,
                                  const CBMFileResult *result, const char **imp_keys,
                                  const char **imp_vals, int imp_count, bool suppress_plain_calls,
-                                 const char *route_mount, CBMLanguage lang) {
+                                 const char *route_mount, CBMLanguage lang,
+                                 CBMCallEvidence *evidence) {
     cbm_svc_kind_t svc = cbm_service_pattern_match_in_project(
         res->qualified_name, target ? target->name : NULL,
         target && res->qualified_name && strcmp(target->qualified_name, res->qualified_name) == 0
@@ -891,8 +891,8 @@ static bool emit_classified_edge(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
         char props[CBM_SZ_512];
         snprintf(props, sizeof(props), "{\"callee\":\"%s\",\"key\":\"%s\",\"confidence\":%.2f}",
                  esc_c, esc_k, res->confidence);
-        calls_emit_edge(ctx->gbuf, source->id, target->id, "CONFIGURES", props, sizeof(props),
-                        call);
+        evidence->configures_emitted |= calls_emit_edge(
+            ctx->gbuf, source->id, target->id, "CONFIGURES", props, sizeof(props), call);
         return false;
     }
     if (suppress_plain_calls) {
@@ -1105,7 +1105,7 @@ static bool calls_emit_lsp_target(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
     }
     evidence->calls_emitted |=
         emit_classified_edge(ctx, call, source_node, target_node, &res, module_qn, result, imp_keys,
-                             imp_vals, imp_count, false, route_mount, lang);
+                             imp_vals, imp_count, false, route_mount, lang, evidence);
     return true;
 }
 
@@ -1376,7 +1376,7 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
                         swift_candidates == SKIP_ONE ? target->qualified_name : NULL;
                     evidence->calls_emitted |= emit_classified_edge(
                         ctx, call, source_node, target, &selected, module_qn, result, imp_keys,
-                        imp_vals, imp_count, false, route_mount, lang);
+                        imp_vals, imp_count, false, route_mount, lang, evidence);
                     emitted++;
                 }
             }
@@ -1624,7 +1624,7 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
     evidence->candidate_qn = target_node->qualified_name;
     evidence->calls_emitted |=
         emit_classified_edge(ctx, call, source_node, target_node, &res, module_qn, result, imp_keys,
-                             imp_vals, imp_count, drop_plain_call, route_mount, lang);
+                             imp_vals, imp_count, drop_plain_call, route_mount, lang, evidence);
     return SKIP_ONE;
 }
 

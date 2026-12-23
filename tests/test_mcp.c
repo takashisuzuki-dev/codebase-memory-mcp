@@ -32269,10 +32269,12 @@ TEST(tool_coverage_classifies_only_full_unresolved_details) {
         .rel_path = "api.c", .kind = "unresolved_calls",
         .detail = "[{\"leaf\":\"open\",\"candidate\":\"local.open\"},{\"leaf\":\"va_arg\"},"
                   "{\"leaf\":\"sqlite3_open\"},{\"leaf\":\"cbm_unknown\"},{\"leaf\":\"other\"},"
+                  "{\"leaf\":\"open\",\"candidate\":\"local.open\",\"edge_type\":\"CONFIGURES\"},"
                   "{\"leaf\":\"open\",\"truncated\":true}]"};
     ASSERT_EQ(cbm_store_coverage_replace(store, project, &row, 1), CBM_STORE_OK);
     const char *categories[] = {"internal_candidate", "known_macro_candidate",
-                                "external_api_candidate", "internal_name_candidate", "unclassified"};
+                                "external_api_candidate", "internal_name_candidate", "unclassified",
+                                "configuration_reference"};
     for (int full = 0; full <= 1; ++full) {
         char *response = cbm_mcp_handle_tool(
             srv, "check_index_coverage",
@@ -32290,12 +32292,12 @@ TEST(tool_coverage_classifies_only_full_unresolved_details) {
         yyjson_val *sites = yyjson_obj_get(item, "classified_sites");
         if (full) {
             ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(item, "detail")), row.detail);
-            ASSERT_EQ(yyjson_arr_size(sites), 6);
-            for (size_t i = 0; i < 5; ++i) {
+            ASSERT_EQ(yyjson_arr_size(sites), 7);
+            for (size_t i = 0; i < 6; ++i) {
                 yyjson_val *site = yyjson_arr_get(sites, i);
                 ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(site, "category")), categories[i]);
             }
-            ASSERT_NULL(yyjson_obj_get(yyjson_arr_get(sites, 5), "category"));
+            ASSERT_NULL(yyjson_obj_get(yyjson_arr_get(sites, 6), "category"));
         } else {
             ASSERT_NULL(sites);
         }

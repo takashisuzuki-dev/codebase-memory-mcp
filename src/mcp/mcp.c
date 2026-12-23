@@ -814,7 +814,8 @@ static const tool_def_t TOOLS[] = {
 
     {"check_index_coverage",
      "Best-effort exact-path/scope coverage and freshness; needs paths/scopes. full diagnostics "
-     "adds raw detail and classified_sites for unresolved calls. Clean is not proof of completeness.",
+     "adds raw detail and classified_sites for unresolved calls. A configuration_reference has a "
+     "CONFIGURES edge but no CALLS edge at that site. Clean is not proof of completeness.",
      "{\"type\":\"object\",\"properties\":{"
      "\"project\":{\"type\":\"string\"},"
      "\"paths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"maxItems\":128},"
@@ -7553,6 +7554,9 @@ static bool coverage_add_ranges(yyjson_mut_doc *doc, yyjson_mut_val *row, const 
 /* Display hints only. Prefer recorded evidence over C/C++ name heuristics.
  * Never change stored detail, the capture budget or graph resolution. */
 static const char *coverage_call_category(yyjson_mut_val *site, const char *path) {
+    if (yyjson_mut_equals_str(yyjson_mut_obj_get(site, "edge_type"), "CONFIGURES")) {
+        return "configuration_reference";
+    }
     const char *candidate = yyjson_mut_get_str(yyjson_mut_obj_get(site, "candidate"));
     if (candidate && *candidate) {
         return "internal_candidate";
