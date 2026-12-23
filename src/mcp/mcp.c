@@ -7567,17 +7567,10 @@ static const char *coverage_call_category(yyjson_mut_val *site, const char *path
                           strcmp(ext, ".cpp") && strcmp(ext, ".cxx") && strcmp(ext, ".hpp"))) {
         return "unclassified";
     }
+    /* Keep both macro lists limited to standard C and POSIX names. */
     static const char *const macros[] = {
-        "yyjson_arr_foreach", "yyjson_obj_foreach", "yyjson_mut_arr_foreach",
-        "yyjson_mut_obj_foreach", "S_ISREG", "S_ISDIR", "S_ISLNK", "ATOMIC_VAR_INIT", "va_start", "va_arg", "va_end",
-        "UINT64_C", "UINT32_C", "ZeroMemory", "isfinite", "cbm_log_info", "cbm_log_error",
-        "cbm_log_warn", "cbm_log_debug", "cbm_log_control", "cbm_usleep", "cbm_strdup",
-        "cbm_fileno", "cbm_sock_close", "cbm_da_free", "cbm_da_push", "SITE", "SLEN",
-        "TS_FIELD", "OP_SLEN", "ACC_LOAD", "ACC_STORE", "ENV", "TYPE_SCOPE_WORK", "MB",
-        "CBM_PROF_START", "CBM_PROF_END_N", "K8S_SLEN", "RESOLVED", "PRIVATE_RESOLVE_ADVAPI",
-        "OBJECTSCRIPT_EXPORT_APPEND_ARRAY", "PXC_PKG_WORK", "JR_NAMED", "IP_COUNT",
-        "YAML_LITERAL_LEN", "GD_COLUMNS", "safe_free", "REF", "SVN_COPY_FIELD", "ST_STAT",
-        "TP_COUNT", "CBM_MEMEV_BACKING", "TIR_REASON", NULL};
+        "S_ISREG", "S_ISDIR", "S_ISLNK", "ATOMIC_VAR_INIT", "va_start", "va_arg", "va_end",
+        "UINT64_C", "UINT32_C", "isfinite", NULL};
     for (int i = 0; macros[i]; i++) {
         if (strcmp(leaf, macros[i]) == 0) {
             return "known_macro_candidate";
@@ -7620,16 +7613,8 @@ static const char *coverage_call_category(yyjson_mut_val *site, const char *path
         return "unclassified";
     }
     static const char *const function_macros[] = {
-        "FD_ISSET", "FD_SET", "FD_ZERO", "INT64_C", "MAKEWORD", "S_ISSOCK", "UINT16_C",
-        "WEXITSTATUS", "WIFEXITED", "WIFSIGNALED", "WTERMSIG", "signbit", "va_copy",
-        "ACC_PC", "ARENA_SITE", "ARENA_VSNPRINTF", "CBM_BACKING_CALLOC", "CBM_BACKING_FREE",
-        "CBM_BACKING_MALLOC", "CBM_BACKING_REALLOC", "CBM_PROF_END", "CBM_USABLE_SIZE",
-        "HASH_GIT_BOOL", "HASH_GIT_STRING", "HT_LOOKED_UP", "HT_SITE", "HT_WROTE", "INFRA_SLEN",
-        "IP_PROBE", "MEMEV_ALLOCATED", "MEMEV_FREEING", "MEMEV_HINT", "MEMEV_REALLOCATED",
-        "OBS_ALLOC", "OBS_ALLOC_F", "OBS_FREE", "OBS_REALLOC", "PXC_KT_INTERVALS",
-        "PXC_REACH_WORK", "RESOLVE_ADVAPI_MEMBER", "RS_IN", "RUNTIME_HELLO_POINT",
-        "SB_DART_STEPS", "TIR_FALLBACK",
-        NULL};
+        "FD_ISSET", "FD_SET", "FD_ZERO", "INT64_C", "S_ISSOCK", "UINT16_C",
+        "WEXITSTATUS", "WIFEXITED", "WIFSIGNALED", "WTERMSIG", "signbit", "va_copy", NULL};
     for (int i = 0; function_macros[i]; i++) {
         if (strcmp(leaf, function_macros[i]) == 0) {
             return "known_macro_candidate";

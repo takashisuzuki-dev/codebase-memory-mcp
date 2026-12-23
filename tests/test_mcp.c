@@ -32276,6 +32276,12 @@ TEST(tool_coverage_classifies_only_full_unresolved_details) {
                   "{\"leaf\":\"mi_process_info\",\"reason\":\"function_not_in_registry\"},"
                   "{\"leaf\":\"XXH3_64bits_withSeed\",\"reason\":\"function_not_in_registry\"},"
                   "{\"leaf\":\"WIFEXITED\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"FD_SET\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"SITE\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"CBM_PROF_START\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"ARENA_SITE\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"HT_SITE\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"OBS_ALLOC\",\"reason\":\"function_not_in_registry\"},"
                   "{\"leaf\":\"CBM_PROF_END\",\"reason\":\"function_not_in_registry\"},"
                   "{\"leaf\":\"mi_custom\",\"reason\":\"function_not_in_registry\"},"
                   "{\"leaf\":\"XXH3_custom\",\"reason\":\"function_not_in_registry\"},"
@@ -32292,7 +32298,8 @@ TEST(tool_coverage_classifies_only_full_unresolved_details) {
         "external_api_candidate", "external_api_candidate", "external_api_candidate",
         "external_api_candidate", "external_api_candidate", "known_macro_candidate",
         "known_macro_candidate", "unclassified", "unclassified", "unclassified",
-        "unclassified", "unclassified", "unclassified", "internal_candidate"};
+        "unclassified", "unclassified", "unclassified", "unclassified", "unclassified",
+        "unclassified", "unclassified", "unclassified", "unclassified", "internal_candidate"};
     const size_t count = sizeof(categories) / sizeof(categories[0]);
     for (int full = 0; full <= 1; ++full) {
         char *response = cbm_mcp_handle_tool(
