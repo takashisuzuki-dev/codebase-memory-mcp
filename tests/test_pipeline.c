@@ -1409,7 +1409,7 @@ TEST(pipeline_unresolved_capture_bounds_count_and_json_bytes) {
     snprintf(db, sizeof(db), "%s/index.db", tmp);
     cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
-    CBMResolvedCall *sites = calloc(1001, sizeof(*sites));
+    CBMResolvedCall *sites = calloc(1002, sizeof(*sites));
     ASSERT_NOT_NULL(sites);
     for (int i = 0; i < 1001; i++) {
         sites[i] = (CBMResolvedCall){.kind = CBM_RESOLVED_INVOCATION,
@@ -1451,6 +1451,45 @@ TEST(pipeline_unresolved_capture_bounds_count_and_json_bytes) {
     array = yyjson_doc_get_root(doc);
     ASSERT_EQ(yyjson_arr_size(array), 1);
     ASSERT_TRUE(yyjson_get_bool(yyjson_obj_get(yyjson_arr_get_last(array), "truncated")));
+    yyjson_doc_free(doc);
+
+    /* A rejected site must not hide a smaller site later in the file. */
+    result.resolved_calls.count = 2;
+    cbm_pipeline_record_unresolved_calls(p, "mixed.js", &result, NULL);
+    cbm_pipeline_get_unresolved_calls(p, &rows, &count, &complete);
+    ASSERT_TRUE(complete);
+    ASSERT_EQ(count, 3);
+    doc = yyjson_read(rows[2].detail, strlen(rows[2].detail), 0);
+    ASSERT_NOT_NULL(doc);
+    array = yyjson_doc_get_root(doc);
+    ASSERT_EQ(yyjson_arr_size(array), 2);
+    ASSERT_EQ(yyjson_get_uint(yyjson_obj_get(yyjson_arr_get_first(array), "start_byte")), 2);
+    ASSERT_TRUE(yyjson_get_bool(yyjson_obj_get(yyjson_arr_get_last(array), "truncated")));
+    yyjson_doc_free(doc);
+
+    /* Cross the batch boundary with emitted calls and a duplicate. Only the
+     * first and last distinct missing sites should survive, without a marker. */
+    sites[0].reason = NULL;
+    CBMCall call = {.callee_name = "missing", .site_start_byte = 2, .site_end_byte = 3};
+    CBMCallEvidence evidence = {.calls_emitted = true};
+    result.calls.items = &call;
+    result.calls.count = 1;
+    for (int i = 2; i < 1000; i++) {
+        sites[i] = sites[1];
+    }
+    sites[1001] = sites[1000];
+    sites[1000] = sites[0];
+    sites[1000].reason = reason; /* Deduplicate before charging for the reason. */
+    result.resolved_calls.count = 1002;
+    cbm_pipeline_record_unresolved_calls(p, "filtered.js", &result, &evidence);
+    cbm_pipeline_get_unresolved_calls(p, &rows, &count, &complete);
+    ASSERT_TRUE(complete);
+    ASSERT_EQ(count, 4);
+    doc = yyjson_read(rows[3].detail, strlen(rows[3].detail), 0);
+    ASSERT_NOT_NULL(doc);
+    array = yyjson_doc_get_root(doc);
+    ASSERT_EQ(yyjson_arr_size(array), 2);
+    ASSERT_EQ(yyjson_get_uint(yyjson_obj_get(yyjson_arr_get_last(array), "start_byte")), 2000);
     yyjson_doc_free(doc);
     free(reason);
     free(sites);
