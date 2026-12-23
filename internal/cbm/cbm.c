@@ -4162,6 +4162,9 @@ static CBMFileResult *extract_file_ex_body(
     }
 
     source = extract_parse_bytes(a, language, source, source_len);
+    if (!extra_defines && (language == CBM_LANG_C || language == CBM_LANG_CPP)) {
+        extra_defines = cbm_env_extra_defines();
+    }
 
     // Skip pathologically nested Perl before tree-sitter's recursive GLR stack
     // merge overflows a small stack during the parse (see

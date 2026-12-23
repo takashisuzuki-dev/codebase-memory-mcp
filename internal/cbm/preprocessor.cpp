@@ -5,6 +5,8 @@
 #include "preprocessor.h"
 #include "vendored/simplecpp/simplecpp.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <deque>
 #include <map>
 #include <sstream>
@@ -341,6 +343,49 @@ static bool is_identifier_char(char c) {
     return is_identifier_start(c) || (c >= '0' && c <= '9');
 }
 
+const char **cbm_env_extra_defines(void) {
+    // Function-local static initialization is synchronized across indexing workers.
+    struct EnvDefines {
+        enum { limit = 64 };
+        std::string names[limit];
+        const char *defs[limit + 1] = {};
+
+        EnvDefines() {
+            const char *start = std::getenv("CBM_EXTRA_DEFINES");
+            if (!start || !*start)
+                return;
+
+            size_t count = 0;
+            while (is_identifier_start(*start)) {
+                const char *end = start + 1;
+                while (is_identifier_char(*end))
+                    ++end;
+                std::string def(start, end);
+                def += '=';
+                if (*end == '=')
+                    ++end;
+                if (std::find(names, names + count, def) == names + count) {
+                    if (count == limit)
+                        break;
+                    names[count] = def;
+                    defs[count] = names[count].c_str();
+                    ++count;
+                }
+                if (!*end)
+                    return;
+                if (*end != ',')
+                    break;
+                start = end + 1;
+            }
+            defs[0] = nullptr;
+            std::fprintf(stderr, "Ignoring invalid CBM_EXTRA_DEFINES "
+                                 "(expected up to 64 comma-separated macro names)\n");
+        }
+    };
+    static EnvDefines env;
+    return env.defs[0] ? env.defs : nullptr;
+}
+
 // C++ raw string literals (R"delim(...)delim"). Returns the index one past
 // the closing quote, or -1 when the form cannot be confidently recognized
 // (unterminated, malformed delimiter) — the caller then STOPS collecting so
@@ -470,7 +515,7 @@ static int skip_non_code(const char *source, int source_len, int i) {
 }
 
 // Count-only scan used by the early gate (no storage).
-static bool has_export_macro_candidates(const char *source, int source_len) {
+static bool has_macro_candidates(const char *source, int source_len, const char **extra_defines) {
     if (!source || source_len <= 0) {
         return false;
     }
@@ -499,7 +544,12 @@ static bool has_export_macro_candidates(const char *source, int source_len) {
             i = raw;
             continue;
         }
-        if (is_export_macro_shape(source + start, (size_t)(i - start))) {
+        size_t len = (size_t)(i - start);
+        for (const char **def = extra_defines; def && *def; ++def) {
+            if (strncmp(source + start, *def, len) == 0 && ((*def)[len] == '=' || !(*def)[len]))
+                return true;
+        }
+        if (is_export_macro_shape(source + start, len)) {
             return true;
         }
     }
@@ -526,7 +576,7 @@ static int collect_export_macro_candidates(const char *source, int source_len,
         while (i < source_len && is_identifier_char(source[i])) {
             i++;
         }
-        // Raw string (see has_export_macro_candidates): skip its body, or stop
+        // Raw string (see has_macro_candidates): skip its body, or stop
         // collecting entirely when the form cannot be confidently recognized —
         // continuing would mis-tokenize the rest of the file and could both
         // mint phantom candidates and mask real ones (#1989 review).
@@ -839,10 +889,10 @@ CBMPreprocessedSource *cbm_preprocess_with_map(const char *source, int source_le
                                                const CBMIncludeReader *reader) {
     (void)include_paths; // lookups resolve through `reader` only (preprocessor.h)
     // Run the second pass when there are directives to evaluate OR when the file
-    // carries export-macro-shaped identifiers to predefine empty (#1989) — a UE
+    // carries explicit or export-macro-shaped identifiers to predefine empty (#1989) — a UE
     // plugin header with only `#pragma once` + `#include` lines still needs it.
     if (!has_preprocessor_work(source, source_len) &&
-        !has_export_macro_candidates(source, source_len)) {
+        !has_macro_candidates(source, source_len, extra_defines)) {
         return NULL; // NULL = no expansion needed, use original
     }
 

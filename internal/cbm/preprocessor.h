@@ -39,6 +39,9 @@ typedef struct {
     const void *userdata;
 } CBMIncludeReader;
 
+// Process-wide, read-only list of empty definitions, or NULL if unset or invalid.
+const char **cbm_env_extra_defines(void);
+
 // Collect conventional export-macro-shaped identifiers (ALL_CAPS ending in
 // _API/_EXPORT/_IMPORT/_DLLEXPORT/_DEPRECATED) from the source, up to max_out
 // unique names. Returns the number of names stored in out.
