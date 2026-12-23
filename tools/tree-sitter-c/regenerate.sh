@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # From the repository root, with Node.js and tree-sitter 0.25.4 on PATH:
-# tools/tree-sitter-c/regenerate.sh /path/to/tree-sitter-c-0.24.1
+# Use unmodified tree-sitter-c master at d15369af3cb6031badc69eb02c809f5894bd6234.
+# tools/tree-sitter-c/regenerate.sh /path/to/tree-sitter-c
 # Then run scripts/security-vendored.sh --update and run scripts/test.sh --suites parse_coverage.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-upstream=${1:?expected the tree-sitter-c v0.24.1 source directory}
+upstream=${1:?expected the tree-sitter-c d15369a source directory}
 version=$(tree-sitter --version)
 if [[ "$version" != 'tree-sitter 0.25.4' && "$version" != 'tree-sitter 0.25.4 '* ]]; then
     echo "Expected tree-sitter 0.25.4, found $version" >&2
@@ -17,8 +18,8 @@ trap 'rm -rf "$work"' EXIT
 cp "$upstream/grammar.js" "$upstream/tree-sitter.json" "$work/"
 cd "$work"
 sha256sum -c <<'HASHES'
-6011bb9c3e1ebb6f56197377846ecbd3c3a83840aa2686543411467e19148860  grammar.js
-c750191a1bc866b349bb58764ce3a53e2276fd55d4a94e4a448876f9d1266806  tree-sitter.json
+845c4d13cb9b8fb1995b964765834f5704480e9af1a83415efc4b42e1cc94b3b  grammar.js
+9a823f24385fbb5fa06e52c258c726449c4e417a4476306589b6dcfaf9b831ee  tree-sitter.json
 HASHES
 mv grammar.js upstream.js
 patch -o grammar.js upstream.js < "$here/grammar.patch"
