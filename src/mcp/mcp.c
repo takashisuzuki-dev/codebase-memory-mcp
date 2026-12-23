@@ -7610,7 +7610,105 @@ static const char *coverage_call_category(yyjson_mut_val *site, const char *path
             return "external_api_candidate";
         }
     }
-    return strncmp(leaf, "cbm_", 4) == 0 ? "internal_name_candidate" : "unclassified";
+    if (strncmp(leaf, "cbm_", 4) == 0) {
+        return "internal_name_candidate";
+    }
+
+    /* Require a free-function lookup for these hints: e.g. worker_ops.poll is not poll(2).
+     * Match complete names only, including for short library prefixes like mi_. */
+    if (!yyjson_mut_equals_str(yyjson_mut_obj_get(site, "reason"), "function_not_in_registry")) {
+        return "unclassified";
+    }
+    static const char *const function_macros[] = {
+        "FD_ISSET", "FD_SET", "FD_ZERO", "INT64_C", "MAKEWORD", "S_ISSOCK", "UINT16_C",
+        "WEXITSTATUS", "WIFEXITED", "WIFSIGNALED", "WTERMSIG", "signbit", "va_copy",
+        "ACC_PC", "ARENA_SITE", "ARENA_VSNPRINTF", "CBM_BACKING_CALLOC", "CBM_BACKING_FREE",
+        "CBM_BACKING_MALLOC", "CBM_BACKING_REALLOC", "CBM_PROF_END", "CBM_USABLE_SIZE",
+        "HASH_GIT_BOOL", "HASH_GIT_STRING", "HT_LOOKED_UP", "HT_SITE", "HT_WROTE", "INFRA_SLEN",
+        "IP_PROBE", "MEMEV_ALLOCATED", "MEMEV_FREEING", "MEMEV_HINT", "MEMEV_REALLOCATED",
+        "OBS_ALLOC", "OBS_ALLOC_F", "OBS_FREE", "OBS_REALLOC", "PXC_KT_INTERVALS",
+        "PXC_REACH_WORK", "RESOLVE_ADVAPI_MEMBER", "RS_IN", "RUNTIME_HELLO_POINT",
+        "SB_DART_STEPS", "TIR_FALLBACK",
+        NULL};
+    for (int i = 0; function_macros[i]; i++) {
+        if (strcmp(leaf, function_macros[i]) == 0) {
+            return "known_macro_candidate";
+        }
+    }
+    static const char *const external_functions[] = {
+        /* C library, POSIX and system calls */
+        "accept", "access", "acl_free", "acl_get_entry", "acl_get_fd_np", "acl_get_tag_type",
+        "acl_init", "acl_set_fd_np", "acl_valid", "acosf", "atexit", "atoll", "bind", "chmod",
+        "clonefile", "connect", "cosf", "dirfd", "dup", "execv", "execvp", "execvpe", "fchmodat",
+        "fdopendir", "fgetxattr", "fmaxf", "fmin", "fminf", "fputc", "freelocale", "fscanf",
+        "fstatfs", "futimens", "getauxval", "getcwd", "getpeereid", "getpgid", "getpgrp",
+        "getppid", "getpriority", "getpwuid_r", "getrusage", "getsockname", "getsockopt",
+        "gmtime_r", "gmtime_s", "htonl", "htons", "ioctl", "ioctlsocket", "isatty", "linkat",
+        "listen", "logf", "mkdirat", "mmap", "munmap", "nanosleep", "newlocale", "ntohs",
+        "pclose", "pipe", "poll", "popen", "posix_memalign", "posix_spawnattr_destroy",
+        "posix_spawnattr_init", "posix_spawnattr_setflags", "posix_spawnattr_setpgroup",
+        "posix_spawnattr_setsigdefault", "posix_spawnattr_setsigmask", "readlink", "readlinkat",
+        "regcomp", "regexec", "regfree", "rmdir", "scandir", "setenv", "setitimer", "setpgid",
+        "setpriority", "setsid", "setvbuf", "shutdown", "sigaction", "sigfillset", "sigprocmask",
+        "sinf", "socket", "statvfs", "strerror", "strncasecmp", "strtof", "swprintf", "syscall",
+        "sysctl", "sysctlbyname", "sysinfo", "timespec_get", "umask", "usleep", "utimensat",
+        "waitid", "wcschr", "wcscmp", "wcsncmp", "wmemmove",
+        /* Windows API and CRT */
+        "AddAccessAllowedAceEx", "AssignProcessToJobObject", "BCryptGenRandom",
+        "CommandLineToArgvW", "CompareFileTime", "CompareStringOrdinal", "ConvertSidToStringSidA",
+        "CreateDirectoryW", "CreateFileMappingW", "CreateJobObjectW", "CreatePipe",
+        "CreateProcessW", "CreateThread", "CreateTimerQueueTimer", "CreateToolhelp32Snapshot",
+        "DeleteCriticalSection", "DeleteFileW", "DeleteProcThreadAttributeList",
+        "EnterCriticalSection", "ExitProcess", "FindClose", "FindFirstFileW", "FindNextFileW",
+        "FlushFileBuffers", "FreeEnvironmentStringsW", "FreeLibrary", "GenerateConsoleCtrlEvent",
+        "GetAce", "GetAclInformation", "GetCommandLineW", "GetCurrentThread",
+        "GetDiskFreeSpaceExW", "GetDriveTypeW", "GetEnvironmentStringsW",
+        "GetEnvironmentVariableW", "GetExitCodeProcess", "GetFileAttributesExW",
+        "GetFileInformationByHandleEx", "GetFileSizeEx", "GetHandleInformation",
+        "GetKernelObjectSecurity", "GetLengthSid", "GetLogicalDrives", "GetModuleFileNameW",
+        "GetModuleHandleW", "GetPriorityClass", "GetProcAddress", "GetProcessHeaps",
+        "GetProcessMemoryInfo", "GetProcessTimes", "GetSecurityDescriptorControl",
+        "GetSecurityDescriptorDacl", "GetSecurityDescriptorOwner", "GetSecurityInfo",
+        "GetSidLengthRequired", "GetSystemDirectoryW", "GetSystemInfo", "GetSystemTimeAsFileTime",
+        "GetThreadTimes", "GetTickCount64", "GetVolumeInformationW", "GlobalMemoryStatusEx",
+        "HeapLock", "HeapUnlock", "HeapWalk", "InitOnceExecuteOnce", "InitializeAcl",
+        "InitializeConditionVariable", "InitializeCriticalSection",
+        "InitializeCriticalSectionAndSpinCount", "InitializeProcThreadAttributeList",
+        "InitializeSecurityDescriptor", "IsProcessInJob", "IsProcessorFeaturePresent",
+        "IsValidAcl", "IsValidSecurityDescriptor", "IsWellKnownSid", "LeaveCriticalSection",
+        "LoadLibraryW", "LockFileEx", "MapViewOfFile", "OpenProcess", "OpenProcessToken",
+        "OpenThreadToken", "Process32FirstW", "Process32NextW", "QueryFullProcessImageNameW",
+        "QueryInformationJobObject", "QueryPerformanceCounter", "QueryPerformanceFrequency",
+        "ReOpenFile", "RemoveDirectoryW", "ReplaceFileW", "ResumeThread", "SetEndOfFile",
+        "SetEntriesInAclW", "SetEnvironmentVariableW", "SetFileAttributesW",
+        "SetFileInformationByHandle", "SetFilePointerEx", "SetHandleInformation",
+        "SetInformationJobObject", "SetPriorityClass", "SetSecurityDescriptorControl",
+        "SetSecurityDescriptorDacl", "SetSecurityDescriptorOwner", "SetSecurityInfo",
+        "ShellExecuteW", "Sleep", "SleepConditionVariableCS", "TerminateJobObject",
+        "TerminateProcess", "TlsAlloc", "TlsGetValue", "TlsSetValue", "TryEnterCriticalSection",
+        "UnlockFileEx", "UnmapViewOfFile", "UpdateProcThreadAttribute", "VirtualAlloc",
+        "VirtualFree", "VirtualQuery", "WSAGetLastError", "WSAStartup", "WaitForSingleObject",
+        "WakeAllConditionVariable", "WideCharToMultiByte", "WriteFile", "_aligned_free",
+        "_aligned_malloc", "_close", "_commit", "_fdopen", "_fileno", "_get_osfhandle", "_getcwd",
+        "_getpid", "_open", "_open_osfhandle", "_pclose", "_popen", "_putenv_s", "_stricmp",
+        "_strnicmp", "_wcsdup", "_wcsnicmp", "_wfopen", "_wmkdir", "_wopen", "_wputenv_s",
+        "_write", "_wrmdir", "_wsopen", "_wstat64", "_wunlink",
+        /* xxHash, mimalloc, libgit2 and Tree-sitter */
+        "XXH3_64bits", "XXH3_64bits_withSeed", "git_remote_free", "git_remote_lookup",
+        "git_remote_url", "git_repository_free", "git_repository_open", "mi_aligned_alloc",
+        "mi_calloc", "mi_collect", "mi_debug_show_arenas", "mi_free", "mi_is_in_heap_region",
+        "mi_malloc", "mi_malloc_aligned", "mi_memalign", "mi_option_get", "mi_option_set",
+        "mi_options_print_out", "mi_posix_memalign", "mi_process_info", "mi_realloc",
+        "mi_register_output", "mi_stats_print_out", "mi_strdup", "mi_strndup",
+        "mi_theap_get_default", "mi_theap_visit_blocks", "mi_thread_done", "mi_usable_size",
+        "ts_set_allocator",
+        NULL};
+    for (int i = 0; external_functions[i]; i++) {
+        if (strcmp(leaf, external_functions[i]) == 0) {
+            return "external_api_candidate";
+        }
+    }
+    return "unclassified";
 }
 
 static void coverage_add_classified_sites(yyjson_mut_doc *doc, yyjson_mut_val *item,

@@ -32270,11 +32270,30 @@ TEST(tool_coverage_classifies_only_full_unresolved_details) {
         .detail = "[{\"leaf\":\"open\",\"candidate\":\"local.open\"},{\"leaf\":\"va_arg\"},"
                   "{\"leaf\":\"sqlite3_open\"},{\"leaf\":\"cbm_unknown\"},{\"leaf\":\"other\"},"
                   "{\"leaf\":\"open\",\"candidate\":\"local.open\",\"edge_type\":\"CONFIGURES\"},"
+                  "{\"leaf\":\"fputc\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"poll\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"WideCharToMultiByte\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"mi_process_info\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"XXH3_64bits_withSeed\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"WIFEXITED\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"CBM_PROF_END\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"mi_custom\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"XXH3_custom\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"fn\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"hook\",\"reason\":\"function_not_in_registry\"},"
+                  "{\"leaf\":\"poll\",\"reason\":\"unknown_receiver_type\"},"
+                  "{\"leaf\":\"fputc\",\"reason\":\"method_not_found\"},"
+                  "{\"leaf\":\"poll\",\"reason\":\"function_not_in_registry\",\"candidate\":\"local.poll\"},"
                   "{\"leaf\":\"open\",\"truncated\":true}]"};
     ASSERT_EQ(cbm_store_coverage_replace(store, project, &row, 1), CBM_STORE_OK);
-    const char *categories[] = {"internal_candidate", "known_macro_candidate",
-                                "external_api_candidate", "internal_name_candidate", "unclassified",
-                                "configuration_reference"};
+    const char *categories[] = {
+        "internal_candidate", "known_macro_candidate", "external_api_candidate",
+        "internal_name_candidate", "unclassified", "configuration_reference",
+        "external_api_candidate", "external_api_candidate", "external_api_candidate",
+        "external_api_candidate", "external_api_candidate", "known_macro_candidate",
+        "known_macro_candidate", "unclassified", "unclassified", "unclassified",
+        "unclassified", "unclassified", "unclassified", "internal_candidate"};
+    const size_t count = sizeof(categories) / sizeof(categories[0]);
     for (int full = 0; full <= 1; ++full) {
         char *response = cbm_mcp_handle_tool(
             srv, "check_index_coverage",
@@ -32292,12 +32311,12 @@ TEST(tool_coverage_classifies_only_full_unresolved_details) {
         yyjson_val *sites = yyjson_obj_get(item, "classified_sites");
         if (full) {
             ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(item, "detail")), row.detail);
-            ASSERT_EQ(yyjson_arr_size(sites), 7);
-            for (size_t i = 0; i < 6; ++i) {
+            ASSERT_EQ(yyjson_arr_size(sites), count + 1);
+            for (size_t i = 0; i < count; ++i) {
                 yyjson_val *site = yyjson_arr_get(sites, i);
                 ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(site, "category")), categories[i]);
             }
-            ASSERT_NULL(yyjson_obj_get(yyjson_arr_get(sites, 6), "category"));
+            ASSERT_NULL(yyjson_obj_get(yyjson_arr_get(sites, count), "category"));
         } else {
             ASSERT_NULL(sites);
         }
