@@ -30,6 +30,8 @@
 
 #include "test_framework.h"
 #include "cbm.h"
+#include "lang_specs.h"
+#include "preprocessor.h"
 #include "sql_values.h"        /* #1735 value-row scanner */
 #include "foundation/compat.h" /* cbm_setenv / cbm_unsetenv */
 #include <stdarg.h>
@@ -887,59 +889,220 @@ TEST(c_ifdef_split_is_partial_never_unusable) {
     PASS();
 }
 
-/* Phase 0 finding 2, pinned so a tree-sitter bump cannot change it quietly.
- *
- * The C grammar handles `_Thread_local` unevenly, and these are the three
- * forms measured on the grammar shipped today:
- *
- *   static _Thread_local int x = 0;   parses clean
- *   static _Thread_local int *p;      parses clean
- *   static _Thread_local char b[8];   fails — flagged as range 1-1
- *
- * The array line really is missing from the graph, so flagging it is the
- * honest answer, not a false positive. This test exists to make a grammar
- * bump visible: if a newer grammar fixes the array form, this goes red and
- * says so, instead of leaving a wrong note in the plan. (The plan's Phase 0
- * also listed the pointer form as failing. It does not fail today.) */
-TEST(c_thread_local_grammar_limit_is_pinned_issue963) {
-    /* The init form used to read as "parses clean", but that was a masking
-     * effect, not a clean parse: the grammar leaves an ERROR on line 1 and
-     * salvages a one-line Variable named `int` from it, which the old
-     * all-or-nothing recovery rule accepted as evidence the line was
-     * understood. Since 2026-09-16 a one-line salvage is not evidence, so the
-     * line is flagged — honest, because `x` is what the graph lacks. */
-    CBMFileResult *ok = do_extract("static _Thread_local int x = 0;\n"
-                                   "void f(void) { x = 1; }\n",
-                                   CBM_LANG_C, "tls_init.c");
-    ASSERT_NOT_NULL(ok);
-    ASSERT_TRUE(ok->parse_incomplete);
-    ASSERT_NOT_NULL(ok->error_ranges);
-    ASSERT_STR_EQ("1-1", ok->error_ranges);
-    ASSERT_TRUE(has_def(ok, "f"));
-    cbm_free_result(ok);
+static TSNode keyword_node(TSNode n, const char *kind) {
+    if (!strcmp(ts_node_type(n), kind)) return n;
+    for (uint32_t i = 0; i < ts_node_child_count(n); ++i) {
+        TSNode match = keyword_node(ts_node_child(n, i), kind);
+        if (!ts_node_is_null(match)) return match;
+    }
+    return (TSNode){0};
+}
 
-    /* The pointer form: the same masking, the same honest answer now. */
-    CBMFileResult *ptr = do_extract("static _Thread_local int *p;\n"
-                                    "void f(void) { p = 0; }\n",
-                                    CBM_LANG_C, "tls_ptr.c");
-    ASSERT_NOT_NULL(ptr);
-    ASSERT_TRUE(ptr->parse_incomplete);
-    ASSERT_NOT_NULL(ptr->error_ranges);
-    ASSERT_STR_EQ("1-1", ptr->error_ranges);
-    ASSERT_TRUE(has_def(ptr, "f"));
-    cbm_free_result(ptr);
+static bool keyword_case(TSParser *parser, const char *src, const char *kind, const char *name,
+                         const char *nested) {
+    TSTree *tree = ts_parser_parse_string(parser, NULL, src, (uint32_t)strlen(src));
+    if (!tree) return false;
+    TSNode root = ts_tree_root_node(tree);
+    TSNode node = keyword_node(root, kind);
+    bool ok = !ts_node_has_error(root) && !ts_node_is_null(node);
+    if (ok && nested) ok = !ts_node_is_null(keyword_node(node, nested));
+    if (name) {
+        TSNode decl = ts_node_named_child(root, 0);
+        TSNode id = ts_node_child_by_field_name(decl, "declarator", 10);
+        if (!ts_node_is_null(id) && !strcmp(ts_node_type(id), "init_declarator")) {
+            id = ts_node_child_by_field_name(id, "declarator", 10);
+        }
+        const char *pos = strstr(src, name);
+        uint32_t row = 0;
+        for (const char *c = src; pos && c < pos; ++c) {
+            row += *c == '\n';
+        }
+        ok = ok && !ts_node_is_null(id) && pos && ts_node_start_byte(id) == (uint32_t)(pos - src) &&
+             ts_node_end_byte(id) == pos - src + strlen(name) && ts_node_start_point(id).row == row;
+    } else {
+        ok = ok && ts_node_is_null(keyword_node(root, "call_expression"));
+    }
+    if (!ok) {
+        char *sexp = ts_node_string(root);
+        fprintf(stderr, "%s\n%s\n", src, sexp);
+        free(sexp);
+    }
+    ts_tree_delete(tree);
+    return ok;
+}
 
-    CBMFileResult *arr = do_extract("static _Thread_local char b[8];\n"
-                                    "void f(void) { b[0] = 0; }\n",
-                                    CBM_LANG_C, "tls_arr.c");
-    ASSERT_NOT_NULL(arr);
-    ASSERT_TRUE(arr->parse_incomplete);
-    ASSERT_NOT_NULL(arr->error_ranges);
-    /* The range names the one broken line, not the whole file. */
-    ASSERT_STR_EQ("1-1", arr->error_ranges);
-    /* The clean function below it still reaches the graph. */
-    ASSERT_TRUE(has_def(arr, "f"));
-    cbm_free_result(arr);
+/* Parse the original bytes, bypassing all extractor and preprocessor fixes.
+ * A root error covers both ERROR and MISSING. Check the structure as well:
+ * a call masquerading as a static assertion can be error-free. */
+TEST(c_keyword_syntax_trees) {
+    int failures = 0;
+    TSParser *p = ts_parser_new();
+    ASSERT_NOT_NULL(p);
+    ASSERT_TRUE(ts_parser_set_language(p, cbm_ts_language(CBM_LANG_C)));
+    failures += !keyword_case(p, "static _Thread_local\nint buf_idx = 0;",
+                              "_Thread_local", "buf_idx", NULL);
+    failures += !keyword_case(p, "extern _Thread_local int state;",
+                              "storage_class_specifier", "state", "extern");
+    failures += !keyword_case(p, "_Atomic int counter;", "type_qualifier", "counter", "_Atomic");
+    failures += !keyword_case(p, "int _Atomic counter;", "type_qualifier", "counter", "_Atomic");
+    failures += !keyword_case(p, "_Atomic(int) counter;",
+                              "atomic_type_specifier", "counter", "primitive_type");
+    failures += !keyword_case(p, "_Atomic(int *) owner;",
+                              "atomic_type_specifier", "owner", "abstract_pointer_declarator");
+    failures += !keyword_case(p, "_Atomic int *owner;",
+                              "pointer_declarator", "*owner", "identifier");
+    failures += !keyword_case(p, "_Atomic(int (*)(void)) cb;",
+                              "atomic_type_specifier", "cb", "abstract_function_declarator");
+    failures += !keyword_case(p, "struct S { _Atomic(T *) ptr; _Static_assert(1, \"ok\"); };",
+                              "field_declaration", NULL, "atomic_type_specifier");
+    failures += !keyword_case(p, "typedef _Atomic(int *) atomic_ptr;",
+                              "atomic_type_specifier", "atomic_ptr", "abstract_pointer_declarator");
+    failures += !keyword_case(p, "int size = sizeof(_Atomic(int));",
+                              "sizeof_expression", NULL, "atomic_type_specifier");
+    failures += !keyword_case(p, "_Bool enabled;", "primitive_type", "enabled", NULL);
+    failures += !keyword_case(p, "double _Complex value;",
+                              "sized_type_specifier", "value", "_Complex");
+    failures += !keyword_case(p, "_Imaginary long double part;",
+                              "sized_type_specifier", "part", "_Imaginary");
+    failures += !keyword_case(p, "_Static_assert(sizeof(int) >= 2, \"size\");",
+                              "static_assert_declaration", NULL, "binary_expression");
+    failures += !keyword_case(p, "void f(void) { _Static_assert(1, \"ok\"); }",
+                              "static_assert_declaration", NULL, NULL);
+    failures += !keyword_case(p, "int _Thread_localized;",
+                              "primitive_type", "_Thread_localized", NULL);
+    failures += !keyword_case(p, "typeof(x) result;", "macro_type_specifier", "result", NULL);
+    failures += !keyword_case(p, "__attribute__((used)) int kept;",
+                              "attribute_specifier", "kept", NULL);
+    failures += !keyword_case(p, "__declspec(dllexport) int exported;",
+                              "ms_declspec_modifier", "exported", NULL);
+    failures += !keyword_case(p, "_Alignas(16) int aligned;", "alignas_qualifier", "aligned", NULL);
+    failures += !keyword_case(p, "int a = _Alignof(int);",
+                              "alignof_expression", NULL, "type_descriptor");
+    failures += !keyword_case(p, "int b = _Generic(1, int: 2, default: 0);",
+                              "generic_expression", NULL, NULL);
+    failures += !keyword_case(p, "_Noreturn void stop(void);", "type_qualifier", NULL, "_Noreturn");
+    failures += !keyword_case(p, "static thread_local int state;",
+                              "storage_class_specifier", "state", NULL);
+    failures += !keyword_case(p, "int __stdcall win(void);",
+                              "function_declarator", NULL, "identifier");
+
+    const char *macros = "#define CBM_TLS _Thread_local\n"
+                         "#define WINAPI __stdcall\n"
+                         "static CBM_TLS _Atomic(int *) owner;\n"
+                         "int WINAPI win(void);\n";
+    char *expanded = cbm_preprocess(macros, (int)strlen(macros), "keywords.c", NULL, NULL, 0);
+    ASSERT_NOT_NULL(expanded);
+    failures += !keyword_case(p, expanded, "atomic_type_specifier", "owner",
+                              "abstract_pointer_declarator");
+    failures += !keyword_case(p, expanded, "_Thread_local", "owner", NULL);
+    failures += !keyword_case(p, expanded, "function_declarator", NULL, "identifier");
+    failures += !keyword_case(p, expanded, "ms_call_modifier", NULL, "__stdcall");
+    cbm_preprocess_free(expanded);
+
+    // Both .h and .cpp use the C++ grammar by default.
+    ASSERT_TRUE(ts_parser_set_language(p, cbm_ts_language(CBM_LANG_CPP)));
+    failures += !keyword_case(p, "extern thread_local int state;",
+                              "storage_class_specifier", "state", "extern");
+    failures += !keyword_case(p, "static_assert(sizeof(int) >= 2, \"size\");",
+                              "static_assert_declaration", NULL, NULL);
+    ts_parser_delete(p);
+    ASSERT_EQ(failures, 0);
+    PASS();
+}
+
+/* #963: a clean parse must also yield the actual variables, never "int". */
+TEST(c_thread_local_and_atomic_declarations) {
+    const char *src = "static _Thread_local int x = 0;\n"
+                      "static _Thread_local int *p;\n"
+                      "static _Thread_local char b[8];\n"
+                      "_Atomic(int *) owner;\n"
+                      "_Atomic(int (*)(void)) cb;\n"
+                      "_Bool enabled;\n"
+                      "double _Complex value;\n"
+                      "void f(void) { _Static_assert(sizeof(int) >= 2, \"size\"); x = 1; }\n";
+    CBMFileResult *r = do_extract(src, CBM_LANG_C, "keywords.c");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_FALSE(r->parse_incomplete);
+    ASSERT_FALSE(has_def(r, "int"));
+    const char *names[] = {"x", "p", "b", "owner", "cb", "enabled", "value", "f"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        ASSERT_TRUE(has_def(r, names[i]));
+    }
+    for (int i = 0; i < r->defs.count; ++i) {
+        const CBMDefinition *def = &r->defs.items[i];
+        if (def->name && (!strcmp(def->name, "owner") || !strcmp(def->name, "cb"))) {
+            ASSERT_STR_EQ("Variable", def->label);
+        }
+    }
+    ASSERT_EQ(r->calls.count, 0);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(c11_header_retries_with_c_grammar) {
+    const char *cases[] = {
+        "extern _Thread_local uint64_t steps;\nstatic _Thread_local int state;",
+        "_Atomic(int *) owner;",
+        "_Static_assert(sizeof(int) >= 2, \"size\");",
+        "extern _Thread_local unsigned long n;",
+    };
+    const char *kinds[] = {"_Thread_local", "atomic_type_specifier",
+                           "static_assert_declaration", "_Thread_local"};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        CBMFileResult *r = do_extract(cases[i], CBM_LANG_CPP, "include/api.h");
+        ASSERT_NOT_NULL(r);
+        ASSERT_FALSE(r->has_error);
+        ASSERT_FALSE(r->parse_incomplete);
+        ASSERT_TRUE(r->c_header);
+        ASSERT_NOT_NULL(r->cached_tree);
+        ASSERT_TRUE(ts_tree_language(r->cached_tree) == cbm_ts_language(CBM_LANG_C));
+        TSNode root = ts_tree_root_node(r->cached_tree);
+        ASSERT_FALSE(ts_node_is_null(keyword_node(root, kinds[i])));
+        ASSERT_FALSE(has_def(r, "int"));
+        ASSERT_FALSE(has_def(r, "uint64_t"));
+        if (i == 0) ASSERT_TRUE(has_def(r, "state"));
+        if (i == 1) ASSERT_TRUE(has_def(r, "owner"));
+        ASSERT_EQ(r->calls.count, 0);
+        cbm_free_result(r);
+    }
+    PASS();
+}
+
+TEST(c11_header_preserves_cpp) {
+    const char *paths[] = {"api.h", "mixed.h", "api.hpp", "api.cpp", "broken.h"};
+    const char *cases[] = {
+        ("// _Static_assert\n#define TLS _Thread_local\n"
+        "const char *s = \"_Static_assert\"; int _Static_assert_suffix;"),
+        "template<typename T> struct Box { T value; };\n_Static_assert(1, \"ok\");",
+        "static _Thread_local int state;",
+        "static _Thread_local int state;",
+        "_Atomic(int *) owner; int broken(;",
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        CBMFileResult *r = do_extract(cases[i], CBM_LANG_CPP, paths[i]);
+        ASSERT_NOT_NULL(r);
+        ASSERT_FALSE(r->c_header);
+        ASSERT_NOT_NULL(r->cached_tree);
+        ASSERT_TRUE(ts_tree_language(r->cached_tree) == cbm_ts_language(CBM_LANG_CPP));
+        if (i == 1) ASSERT_TRUE(has_def(r, "Box"));
+        if (i == 4) ASSERT_TRUE(r->parse_incomplete);
+        cbm_free_result(r);
+    }
+    PASS();
+}
+
+TEST(c_tls_macro_with_standard_keywords) {
+    const char *src = "static CBM_TLS _Atomic(int *) owner;\n"
+                      "static _Thread_local int CBM_TLS_counter;\n";
+    const char *defines[] = {"CBM_TLS=", NULL};
+    CBMFileResult *r = cbm_extract_file(src, (int)strlen(src), CBM_LANG_C, "covproj",
+                                        "macro.c", 0, defines, NULL);
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->parse_incomplete);
+    ASSERT_TRUE(has_def(r, "owner"));
+    ASSERT_TRUE(has_def(r, "CBM_TLS_counter"));
+    cbm_free_result(r);
     PASS();
 }
 
@@ -1252,6 +1415,114 @@ static int has_call_named(const CBMFileResult *r, const char *name) {
         }
     }
     return 0;
+}
+
+TEST(c_explicit_macro_without_directives) {
+    const char *src = "MY_ABI int MY_ABI_value;";
+    const char *defs[] = {"MY_ABI=", NULL};
+    char *expanded = cbm_preprocess(src, (int)strlen(src), "abi.c", defs, NULL, 0);
+    ASSERT_NOT_NULL(expanded);
+    ASSERT_NULL(strstr(expanded, "MY_ABI int"));
+    ASSERT_NOT_NULL(strstr(expanded, "MY_ABI_value"));
+    cbm_preprocess_free(expanded);
+    PASS();
+}
+
+TEST(c_foreach_preserves_calls_and_ordinary_functions) {
+    const char *src = "void run(void) {\n"
+                      "list_foreach(items(), it) { visit(it); }\n"
+                      "list_FOREACH(xs, x) consume(x);\n"
+                      "list_foreach(xs, cb);\n}\n";
+    char *expanded = cbm_preprocess(src, (int)strlen(src), "loop.c", NULL, NULL, 0);
+    ASSERT_NOT_NULL(expanded);
+    ASSERT_NOT_NULL(strstr(expanded, "while(items(), it) { visit(it); }"));
+    ASSERT_NOT_NULL(strstr(expanded, "while(xs, x) consume(x);"));
+    ASSERT_NOT_NULL(strstr(expanded, "list_foreach(xs, cb);"));
+    cbm_preprocess_free(expanded);
+    PASS();
+}
+
+TEST(c_unresolved_call_byte_range) {
+    const char *src = "void run(void) {\n    missing_api(42);\n}\n";
+    CBMFileResult *r = do_extract(src, CBM_LANG_C, "site.c");
+    ASSERT_NOT_NULL(r);
+    int found = 0;
+    for (int i = 0; i < r->resolved_calls.count; ++i) {
+        const CBMResolvedCall *rc = &r->resolved_calls.items[i];
+        if (!rc->strategy || strcmp(rc->strategy, "lsp_unresolved")) continue;
+        ASSERT_EQ(rc->site_start_byte, strstr(src, "missing_api") - src);
+        ASSERT_EQ(rc->site_end_byte, strstr(src, ";") - src);
+        ++found;
+    }
+    ASSERT_EQ(found, 1);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(c_empty_calling_conventions) {
+    const char *src = "typedef int(WINAPI *open_fn)(int);\n"
+                      "typedef int(NTAPI *close_fn)(void);\n"
+                      "int WINAPI_counter; int NTAPI_value;\n";
+    const char *empty[] = {"WINAPI=", "NTAPI=", NULL};
+    const char *nonempty[] = {"WINAPI=__stdcall", "NTAPI=__stdcall", NULL};
+    CBMFileResult *r = cbm_extract_file(src, (int)strlen(src), CBM_LANG_C, "covproj",
+                                        "abi.c", 0, empty, NULL);
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->tree_has_error);
+    ASSERT_TRUE(has_def(r, "open_fn"));
+    ASSERT_TRUE(has_def(r, "close_fn"));
+    ASSERT_TRUE(has_def(r, "WINAPI_counter"));
+    ASSERT_TRUE(has_def(r, "NTAPI_value"));
+    cbm_free_result(r);
+    r = cbm_extract_file(src, (int)strlen(src), CBM_LANG_C, "covproj", "abi.c", 0,
+                         nonempty, NULL);
+    ASSERT_NOT_NULL(r);
+    ASSERT_TRUE(r->tree_has_error);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(c_attribute_and_va_arg) {
+    const char *src = "static const void *const anchor __attribute__((used)) = &item;\n"
+                      "void log_item(va_list ap) { emit(va_arg(ap, const char *)); }\n";
+    CBMFileResult *r = do_extract(src, CBM_LANG_C, "attr.c");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->tree_has_error);
+    ASSERT_TRUE(has_def(r, "anchor"));
+    ASSERT_TRUE(has_call_named(r, "emit"));
+    ASSERT_TRUE(has_call_named(r, "va_arg"));
+    ASSERT_NOT_NULL(r->cached_tree);
+    TSNode root = ts_tree_root_node(r->cached_tree);
+    TSNode type = keyword_node(root, "type_descriptor");
+    ASSERT_FALSE(ts_node_is_null(type));
+    ASSERT_FALSE(ts_node_is_null(keyword_node(type, "abstract_pointer_declarator")));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(c_conditional_blocks_and_argument) {
+    const char *src = "void run(void) {\n"
+                      "#if FEATURE\nif (ready())\n#endif\n{ work(); }\n"
+                      "#if TEST\nint flag = fail(); if (flag) { stop(); } else\n"
+                      "#endif\n{ resume(); }\n"
+                      "emit(0,\n#if FEATURE\nfirst()\n#else\nsecond()\n#endif\n);\n"
+                      "if (flag) work();\n#ifdef OTHER\nextra();\n#endif\n}\n";
+    CBMFileResult *r = do_extract(src, CBM_LANG_C, "guards.c");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->tree_has_error);
+    ASSERT_TRUE(has_def(r, "run"));
+    const char *calls[] = {"ready", "work", "fail", "stop", "resume", "emit",
+                           "first", "second", "extra", NULL};
+    for (int i = 0; calls[i]; ++i) {
+        ASSERT_TRUE(has_call_named(r, calls[i]));
+    }
+    cbm_free_result(r);
+    r = do_extract("void f(void) { emit(0,\n#if X\n1\n#else\n2 +\n#endif\n); }",
+                   CBM_LANG_C, "bad_arg.c");
+    ASSERT_NOT_NULL(r);
+    ASSERT_TRUE(r->tree_has_error);
+    cbm_free_result(r);
+    PASS();
 }
 
 typedef struct {
@@ -2989,7 +3260,17 @@ SUITE(parse_coverage) {
     RUN_TEST(dockerfile_trailing_blank_at_eof_not_flagged_issue1746);
     RUN_TEST(real_error_before_eof_still_flagged_with_trailing_blank_issue1746);
     RUN_TEST(width_bearing_error_at_eof_still_flagged_with_trailing_blank_issue1746);
-    RUN_TEST(c_thread_local_grammar_limit_is_pinned_issue963);
+    RUN_TEST(c_keyword_syntax_trees);
+    RUN_TEST(c_thread_local_and_atomic_declarations);
+    RUN_TEST(c11_header_retries_with_c_grammar);
+    RUN_TEST(c11_header_preserves_cpp);
+    RUN_TEST(c_tls_macro_with_standard_keywords);
+    RUN_TEST(c_explicit_macro_without_directives);
+    RUN_TEST(c_foreach_preserves_calls_and_ordinary_functions);
+    RUN_TEST(c_unresolved_call_byte_range);
+    RUN_TEST(c_empty_calling_conventions);
+    RUN_TEST(c_attribute_and_va_arg);
+    RUN_TEST(c_conditional_blocks_and_argument);
     RUN_TEST(coverage_repeated_error_line_reports_one_range_issue963);
     RUN_TEST(coverage_range_never_ends_past_the_last_line_issue963);
     RUN_TEST(coverage_range_never_covers_an_extracted_definition);

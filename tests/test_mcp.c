@@ -32257,6 +32257,56 @@ TEST(search_code_rejects_newline_in_root_path_issue3151) {
     PASS();
 }
 
+TEST(tool_coverage_classifies_only_full_unresolved_details) {
+    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
+    ASSERT_NOT_NULL(srv);
+    cbm_store_t *store = cbm_mcp_server_store(srv);
+    const char *project = "coverage-sites";
+    cbm_mcp_server_set_project(srv, project);
+    ASSERT_EQ(cbm_store_upsert_project(store, project, "/tmp/coverage-sites"), CBM_STORE_OK);
+    ASSERT_EQ(cbm_store_upsert_file_hash(store, project, "api.c", "fixture", 0, 0), CBM_STORE_OK);
+    cbm_coverage_row_t row = {
+        .rel_path = "api.c", .kind = "unresolved_calls",
+        .detail = "[{\"leaf\":\"open\",\"candidate\":\"local.open\"},{\"leaf\":\"va_arg\"},"
+                  "{\"leaf\":\"sqlite3_open\"},{\"leaf\":\"cbm_unknown\"},{\"leaf\":\"other\"},"
+                  "{\"leaf\":\"open\",\"truncated\":true}]"};
+    ASSERT_EQ(cbm_store_coverage_replace(store, project, &row, 1), CBM_STORE_OK);
+    const char *categories[] = {"internal_candidate", "known_macro_candidate",
+                                "external_api_candidate", "internal_name_candidate", "unclassified"};
+    for (int full = 0; full <= 1; ++full) {
+        char *response = cbm_mcp_handle_tool(
+            srv, "check_index_coverage",
+            full ? "{\"project\":\"coverage-sites\",\"paths\":[\"api.c\"],\"format\":\"json\","
+                   "\"diagnostics\":\"full\"}"
+                 : "{\"project\":\"coverage-sites\",\"paths\":[\"api.c\"],\"format\":\"json\"}");
+        ASSERT_NOT_NULL(response);
+        char *inner = extract_text_content(response);
+        ASSERT_NOT_NULL(inner);
+        yyjson_doc *doc = yyjson_read(inner, strlen(inner), 0);
+        ASSERT_NOT_NULL(doc);
+        yyjson_val *path = yyjson_arr_get(yyjson_obj_get(yyjson_doc_get_root(doc), "paths"), 0);
+        yyjson_val *item = yyjson_arr_get(yyjson_obj_get(path, "coverage"), 0);
+        ASSERT_NOT_NULL(item);
+        yyjson_val *sites = yyjson_obj_get(item, "classified_sites");
+        if (full) {
+            ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(item, "detail")), row.detail);
+            ASSERT_EQ(yyjson_arr_size(sites), 6);
+            for (size_t i = 0; i < 5; ++i) {
+                yyjson_val *site = yyjson_arr_get(sites, i);
+                ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(site, "category")), categories[i]);
+            }
+            ASSERT_NULL(yyjson_obj_get(yyjson_arr_get(sites, 5), "category"));
+        } else {
+            ASSERT_NULL(sites);
+        }
+        yyjson_doc_free(doc);
+        free(inner);
+        free(response);
+    }
+    cbm_mcp_server_free(srv);
+    PASS();
+}
+
 TEST(tool_check_index_coverage_parse_gap_precedes_unresolved_calls) {
     cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
     ASSERT_NOT_NULL(srv);
@@ -33367,6 +33417,7 @@ TEST(trace_path_data_flow_filters_by_parameter_name_issue3281) {
 }
 
 SUITE(mcp) {
+    RUN_TEST(tool_coverage_classifies_only_full_unresolved_details);
     RUN_TEST(tool_check_index_coverage_parse_gap_precedes_unresolved_calls);
     RUN_TEST(index_repository_async_and_status_refused_without_daemon_issue2144);
     RUN_TEST(index_repository_schema_documents_async_polling_issue2144);
