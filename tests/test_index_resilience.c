@@ -472,6 +472,11 @@ TEST(index_parse_partial_reported) {
         const char *ranges = yyjson_get_str(yyjson_obj_get(fe, "error_ranges"));
         if (fp && strstr(fp, "split.c")) {
             found_split = 1;
+            ASSERT_TRUE(yyjson_arr_size(yyjson_obj_get(fe, "ranges")) > 0);
+            const char *reason = yyjson_get_str(yyjson_obj_get(fe, "reason"));
+            ASSERT_NOT_NULL(reason);
+            ASSERT_NOT_NULL(strstr(reason, "ERROR or MISSING"));
+            ASSERT_NOT_NULL(yyjson_obj_get(fe, "source_check"));
             ASSERT_NOT_NULL(ranges);
             ASSERT_GT((int)strlen(ranges), 0);
             /* The gap is the two-header block, not the whole file. An

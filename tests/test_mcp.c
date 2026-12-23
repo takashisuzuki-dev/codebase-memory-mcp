@@ -8501,6 +8501,9 @@ TEST(tool_check_index_coverage_finds_path_beyond_status_cap) {
     ASSERT_NOT_NULL(status_inner);
     ASSERT_NOT_NULL(strstr(status_inner, "\"truncated\":true"));
     ASSERT_NULL(strstr(status_inner, "src/partial-0501.c"));
+    ASSERT_NOT_NULL(strstr(status_inner, "\"error_ranges\":\"1-2\""));
+    ASSERT_NOT_NULL(strstr(status_inner, "\"ranges\":[{\"start\":1,\"end\":2}]"));
+    ASSERT_NOT_NULL(strstr(status_inner, "ERROR or MISSING"));
     free(status_inner);
     free(status);
 
@@ -8658,6 +8661,7 @@ TEST(tool_check_index_coverage_reports_truncation_marker_issue963) {
     ASSERT_NOT_NULL(strstr(marked_inner, "\"start\":9"));
     ASSERT_NULL(strstr(marked_inner, "\"start\":12"));
     ASSERT_NOT_NULL(strstr(marked_inner, "\"ranges_truncated\":true"));
+    ASSERT_NOT_NULL(strstr(marked_inner, "Read the whole file"));
     free(marked_inner);
     free(marked);
 
@@ -8719,6 +8723,11 @@ TEST(tool_check_index_coverage_reports_paths_scopes_and_ranges) {
     ASSERT_NOT_NULL(strstr(inner, "\"start\":3"));
     ASSERT_NOT_NULL(strstr(inner, "\"end\":4"));
     ASSERT_NOT_NULL(strstr(inner, "\"start\":9"));
+    /* Both the exact path and the scope entry carry the same source guidance. */
+    const char *reason = strstr(inner, "\"reason\":\"Tree-sitter reported ERROR or MISSING");
+    ASSERT_NOT_NULL(reason);
+    ASSERT_NOT_NULL(strstr(reason + 1, "\"reason\":\"Tree-sitter reported ERROR or MISSING"));
+    ASSERT_NOT_NULL(strstr(inner, "1-based, inclusive"));
     ASSERT_NOT_NULL(strstr(inner, "generated/pkg/a.c"));
     ASSERT_NOT_NULL(strstr(inner, "not_indexed_dir"));
     ASSERT_NOT_NULL(strstr(inner, "outside_project"));

@@ -813,9 +813,9 @@ static const tool_def_t TOOLS[] = {
      "\"project\"]}"},
 
     {"check_index_coverage",
-     "Best-effort exact-path/scope coverage and freshness; needs paths/scopes. full diagnostics "
-     "adds raw detail and classified_sites for unresolved calls. A configuration_reference has a "
-     "CONFIGURES edge but no CALLS edge at that site. Clean is not proof of completeness.",
+     "Best-effort coverage and freshness, needs paths/scopes. Partial files show reasons and "
+     "1-based ranges. Full adds raw detail and classified_sites. configuration_reference means "
+     "CONFIGURES without CALLS at that site.",
      "{\"type\":\"object\",\"properties\":{"
      "\"project\":{\"type\":\"string\"},"
      "\"paths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"maxItems\":128},"
@@ -7026,6 +7026,21 @@ cleanup:
  * the graph, stored outside it). Full per-project list, capped generously. */
 enum { COVERAGE_FILE_CAP = 500 };
 
+static bool coverage_add_ranges(yyjson_mut_doc *doc, yyjson_mut_val *row, const char *detail);
+
+/* Stored ranges do not distinguish ERROR from MISSING or identify a root cause. */
+static bool coverage_add_partial(yyjson_mut_doc *doc, yyjson_mut_val *file, const char *detail) {
+    bool located = coverage_add_ranges(doc, file, detail);
+    yyjson_mut_obj_add_str(doc, file, "reason",
+                           "Tree-sitter reported ERROR or MISSING nodes. Definitions and calls "
+                           "may be absent from the graph.");
+    yyjson_mut_obj_add_str(doc, file, "source_check",
+                           located && !yyjson_mut_obj_get(file, "ranges_truncated")
+                               ? "Read each range in the source file (1-based, inclusive)."
+                               : "Ranges are incomplete or unavailable. Read the whole file.");
+    return located;
+}
+
 static void add_coverage_report(yyjson_mut_doc *doc, yyjson_mut_val *root, cbm_store_t *store,
                                 const char *project, const char *indexed_at, int sample_limit) {
     cbm_coverage_row_t *rows = NULL;
@@ -7054,6 +7069,7 @@ static void add_coverage_report(yyjson_mut_doc *doc, yyjson_mut_val *root, cbm_s
                 yyjson_mut_obj_add_strcpy(doc, fe, "path", rows[i].rel_path);
                 yyjson_mut_obj_add_strcpy(doc, fe, "error_ranges",
                                           rows[i].detail ? rows[i].detail : "");
+                coverage_add_partial(doc, fe, rows[i].detail);
                 yyjson_mut_arr_add_val(pp_files, fe);
             }
             pp_n++;
@@ -7731,8 +7747,9 @@ static void coverage_add_row_json(yyjson_mut_doc *doc, yyjson_mut_val *array,
             row->rel_path && strcmp(row->rel_path, requested_path) == 0 ? "exact" : "ancestor");
     }
     bool ranges_added = false;
-    if (row->kind &&
-        (strcmp(row->kind, "parse_partial") == 0 || strcmp(row->kind, "parse_unusable") == 0)) {
+    if (row->kind && strcmp(row->kind, "parse_partial") == 0) {
+        ranges_added = coverage_add_partial(doc, item, row->detail);
+    } else if (row->kind && strcmp(row->kind, "parse_unusable") == 0) {
         ranges_added = coverage_add_ranges(doc, item, row->detail);
     }
     /* A parse_partial detail such as "3-4,9" is byte-for-byte redundant once
@@ -14475,6 +14492,7 @@ static void add_parse_partial_summary(yyjson_mut_doc *doc, yyjson_mut_val *root,
         yyjson_mut_val *fe = yyjson_mut_obj(doc);
         yyjson_mut_obj_add_strcpy(doc, fe, "path", errs[i].path ? errs[i].path : "");
         yyjson_mut_obj_add_strcpy(doc, fe, "error_ranges", errs[i].reason ? errs[i].reason : "");
+        coverage_add_partial(doc, fe, errs[i].reason);
         yyjson_mut_arr_add_val(files, fe);
         shown++;
     }
